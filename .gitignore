@@ -1,0 +1,18 @@
+# build output
+/bin/
+/dist/
+*.exe
+# local databases, backups and logs must never be committed
+*.db
+*.db-wal
+*.db-shm
+logs/
+backups/
+receipts/
+# sandbox-only module mirror files used for offline verification
+sandbox.mod
+sandbox.sum
+# editors / OS
+.vscode/
+.idea/
+.DS_Store

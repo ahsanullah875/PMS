@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Pharmacy POS
+GenericName=Pharmacy Point of Sale
+Comment=Point of sale and inventory for your pharmacy
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=Office;Finance;
+Keywords=pharmacy;pos;point of sale;inventory;medicine;
+StartupNotify=true
+StartupWMClass=com.pharmacypos.desktop

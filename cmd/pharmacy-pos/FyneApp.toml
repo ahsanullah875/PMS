@@ -1,0 +1,16 @@
+# Fyne application metadata for `fyne build` / `fyne package`.
+# Keep the app version in ./VERSION as the single source of truth; the
+# numeric Version/Build values below are what Fyne's packager expects.
+
+[Details]
+Name = "Pharmacy POS"
+ID = "com.pharmacypos.desktop"
+Version = "1.0.0"
+Build = 1
+Icon = "Icon.png"
+
+[LinuxAndBSD]
+GenericName = "Pharmacy Point of Sale"
+Comment = "Point of sale and inventory for your pharmacy"
+Categories = ["Office", "Finance"]
+Keywords = ["pharmacy", "pos", "point of sale", "inventory", "medicine", "sales"]
