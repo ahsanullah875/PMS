@@ -27,7 +27,48 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 	u.inventoryInitialFilter = 0
 	table := newDataTable([]string{"Medicine", "Batch", "Expiry", "Days left", "Qty", "Status", "Cost", "Price", "Alert"},
 		[]float32{230, 110, 100, 80, 70, 100, 90, 90, 160})
+	aligns := make([]fyne.TextAlign, 9)
+	for _, c := range []int{3, 4, 6, 7} {
+		aligns[c] = fyne.TextAlignTrailing
+	}
+	table.SetColumnAlignments(aligns)
 	var batches []domain.Batch
+
+	stateMsg := widget.NewLabel("Loading stock...")
+	stateMsg.Alignment = fyne.TextAlignCenter
+	stateMsg.Wrapping = fyne.TextWrapWord
+	stateMsg.Importance = widget.MediumImportance
+	stateDetail := widget.NewLabel("")
+	stateDetail.Alignment = fyne.TextAlignCenter
+	stateDetail.Wrapping = fyne.TextWrapWord
+	stateActions := container.NewHBox()
+	stateContent := container.NewVBox(stateMsg, stateDetail, container.NewCenter(stateActions))
+	stateBox := container.NewCenter(container.NewGridWrap(fyne.NewSize(460, 140), stateContent))
+	setState := func(msg, detail string, actions ...fyne.CanvasObject) {
+		stateMsg.SetText(msg)
+		stateDetail.SetText(detail)
+		stateActions.Objects = actions
+		stateActions.Refresh()
+		stateBox.Refresh()
+		table.Hide()
+		stateBox.Show()
+	}
+	hideState := func() {
+		stateMsg.SetText("")
+		stateDetail.SetText("")
+		stateActions.Objects = nil
+		stateActions.Refresh()
+		table.Show()
+		stateBox.Hide()
+	}
+	clearFilters := func() {
+		if search.Text == "" && filter.SelectedIndex() == 0 {
+			return
+		}
+		search.SetText("")
+		filter.SetSelectedIndex(0)
+	}
+	clearBtn := widget.NewButton("Clear filters", func() { clearFilters() })
 
 	reload := func() {
 		f := repository.BatchFilter{Search: search.Text}
@@ -66,6 +107,11 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 				fmt.Sprintf("%d", b.Quantity), string(b.Status), b.UnitCost.String(), b.UnitPrice.String(), alert})
 		}
 		table.SetRows(rows)
+		if len(rows) == 0 {
+			setState("No stock matches these filters", "Change the search or filter, or receive a purchase.", clearBtn)
+		} else {
+			hideState()
+		}
 	}
 	search.OnChanged = func(string) { reload() }
 	filter.OnChanged = func(string) { reload() }
@@ -163,9 +209,9 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 	})
 	bar.Add(history)
 	reload()
-	top := container.NewVBox(title("Inventory"), container.NewBorder(nil, nil, nil, filter, search), bar,
+	top := container.NewVBox(pageHeader("Inventory"), container.NewBorder(nil, nil, nil, filter, search), bar,
 		hint("Sales always use the batch that expires first (FEFO). Expired, recalled and quarantined stock is never sold."))
-	return container.NewBorder(top, nil, nil, nil, table)
+	return container.NewBorder(top, nil, nil, nil, container.NewStack(table, stateBox))
 }
 
 func showTable(u *UI, heading string, t fyne.CanvasObject, size fyne.Size) {
@@ -203,7 +249,46 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 	showArchived := widget.NewCheck("Show archived", nil)
 	table := newDataTable([]string{"Name", "Contact person", "Phone", "Email", "Address", "Status"}, []float32{220, 150, 130, 180, 260, 90})
 	var sups []domain.Supplier
-	reload := func() {
+
+	stateMsg := widget.NewLabel("Loading suppliers...")
+	stateMsg.Alignment = fyne.TextAlignCenter
+	stateMsg.Wrapping = fyne.TextWrapWord
+	stateMsg.Importance = widget.MediumImportance
+	stateDetail := widget.NewLabel("")
+	stateDetail.Alignment = fyne.TextAlignCenter
+	stateDetail.Wrapping = fyne.TextWrapWord
+	stateActions := container.NewHBox()
+	stateContent := container.NewVBox(stateMsg, stateDetail, container.NewCenter(stateActions))
+	stateBox := container.NewCenter(container.NewGridWrap(fyne.NewSize(460, 140), stateContent))
+	setState := func(msg, detail string, actions ...fyne.CanvasObject) {
+		stateMsg.SetText(msg)
+		stateDetail.SetText(detail)
+		stateActions.Objects = actions
+		stateActions.Refresh()
+		stateBox.Refresh()
+		table.Hide()
+		stateBox.Show()
+	}
+	hideState := func() {
+		stateMsg.SetText("")
+		stateDetail.SetText("")
+		stateActions.Objects = nil
+		stateActions.Refresh()
+		table.Show()
+		stateBox.Hide()
+	}
+	clearBtn := widget.NewButton("Clear search", func() {
+		if search.Text != "" {
+			search.SetText("")
+		}
+	})
+
+	var reload func()
+	add := widget.NewButton("Add supplier", func() { u.supplierForm(domain.Supplier{}, reload) })
+	add.Importance = widget.HighImportance
+	emptyAddBtn := add
+
+	reload = func() {
 		list, err := u.app.ListSuppliers(u.ctx(), u.token, search.Text, showArchived.Checked)
 		if err != nil {
 			u.fail(err)
@@ -219,6 +304,15 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 			rows = append(rows, []string{s.Name, s.ContactPerson, s.Phone, s.Email, s.Address, st})
 		}
 		table.SetRows(rows)
+		if len(rows) == 0 {
+			if strings.TrimSpace(search.Text) != "" {
+				setState("No suppliers match your search", fmt.Sprintf("No supplier matches %q.", strings.TrimSpace(search.Text)), clearBtn)
+			} else {
+				setState("No suppliers yet", "Add a supplier to start recording purchases.", emptyAddBtn)
+			}
+		} else {
+			hideState()
+		}
 	}
 	search.OnChanged = func(string) { reload() }
 	showArchived.OnChanged = func(bool) { reload() }
@@ -229,8 +323,6 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 		}
 		return sups[table.selected], true
 	}
-	add := widget.NewButton("Add supplier", func() { u.supplierForm(domain.Supplier{}, reload) })
-	add.Importance = widget.HighImportance
 	edit := widget.NewButton("Edit", func() {
 		if s, ok := sel(); ok {
 			u.supplierForm(s, reload)
@@ -280,8 +372,8 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 		showTable(u, "Purchases from "+s.Name, t, fyne.NewSize(860, 420))
 	})
 	reload()
-	top := container.NewVBox(title("Suppliers"), container.NewBorder(nil, nil, nil, showArchived, search), container.NewHBox(add, edit, archive, history))
-	return container.NewBorder(top, nil, nil, nil, table)
+	top := container.NewVBox(pageHeader("Suppliers", add), container.NewBorder(nil, nil, nil, showArchived, search), container.NewHBox(edit, archive, history))
+	return container.NewBorder(top, nil, nil, nil, container.NewStack(table, stateBox))
 }
 
 func (u *UI) supplierForm(s domain.Supplier, onSaved func()) {

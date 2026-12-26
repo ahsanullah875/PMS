@@ -53,6 +53,9 @@ func (u *UI) showLogin(notice string) {
 	status := widget.NewLabel(notice)
 	status.Wrapping = fyne.TextWrapWord
 	status.Importance = widget.WarningImportance
+	if notice == "" {
+		status.Hide()
+	}
 
 	var login func()
 	loginBtn := widget.NewButton("Log in", func() { login() })
@@ -65,6 +68,7 @@ func (u *UI) showLogin(notice string) {
 			password.SetText("")
 			status.Importance = widget.DangerImportance
 			status.SetText(err.Error())
+			status.Show()
 			return
 		}
 		u.token, u.user = sess.Token, sess.User
@@ -78,8 +82,18 @@ func (u *UI) showLogin(notice string) {
 	if name == "" {
 		name = "Pharmacy POS"
 	}
-	card := widget.NewCard(name, "Please log in", container.NewVBox(username, password, loginBtn, status))
-	u.win.SetContent(container.NewCenter(container.NewGridWrap(fyne.NewSize(400, 330), card)))
+	cardTitle := widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	cardTitle.SizeName = theme.SizeNameHeadingText
+	form := container.NewVBox(
+		fixedWidth(380),
+		cardTitle,
+		fieldLabel("Username"), username,
+		fieldLabel("Password"), password,
+		loginBtn,
+		status,
+	)
+	card := surfaceCard(form)
+	u.win.SetContent(container.NewStack(canvas.NewRectangle(BgPage()), container.NewCenter(card)))
 	u.win.Canvas().Focus(username)
 }
 
@@ -92,29 +106,39 @@ func (u *UI) showSetup() {
 	status := widget.NewLabel("")
 	status.Wrapping = fyne.TextWrapWord
 	status.Importance = widget.DangerImportance
+	status.Hide()
 
 	create := widget.NewButton("Create administrator", func() {
 		if pw.Text != pw2.Text {
 			status.SetText("The two passwords do not match.")
+			status.Show()
 			return
 		}
 		if _, err := u.app.SetupAdmin(u.ctx(), username.Text, fullName.Text, pw.Text); err != nil {
 			status.SetText(err.Error())
+			status.Show()
 			return
 		}
 		u.showLogin("Administrator created. Please log in.")
 	})
 	create.Importance = widget.HighImportance
-	form := widget.NewForm(
-		widget.NewFormItem("Username", username),
-		widget.NewFormItem("Full name", fullName),
-		widget.NewFormItem("Password", pw),
-		widget.NewFormItem("Repeat password", pw2),
-	)
 	intro := hint("Welcome. This is the first run, so there are no accounts yet. Create the administrator account. " +
 		"The password must have at least 8 characters including a letter and a digit. There is no default password, so keep this one safe.")
-	card := widget.NewCard("Pharmacy POS: first-time setup", "", container.NewVBox(intro, form, create, status))
-	u.win.SetContent(container.NewCenter(container.NewGridWrap(fyne.NewSize(520, 470), card)))
+	cardTitle := widget.NewLabelWithStyle("Pharmacy POS: first-time setup", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	cardTitle.SizeName = theme.SizeNameHeadingText
+	form := container.NewVBox(
+		fixedWidth(460),
+		cardTitle,
+		intro,
+		fieldLabel("Username"), username,
+		fieldLabel("Full name"), fullName,
+		fieldLabel("Password"), pw,
+		fieldLabel("Repeat password"), pw2,
+		create,
+		status,
+	)
+	card := surfaceCard(form)
+	u.win.SetContent(container.NewStack(canvas.NewRectangle(BgPage()), container.NewCenter(card)))
 	u.win.Canvas().Focus(username)
 }
 
@@ -134,6 +158,8 @@ type navItem struct {
 	perm  domain.Permission
 	build func() fyne.CanvasObject
 }
+
+var truckIcon = theme.NewThemedResource(fyne.NewStaticResource("truck.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M18,18.5A1.5,1.5 0 0,1 16.5,17A1.5,1.5 0 0,1 18,15.5A1.5,1.5 0 0,1 19.5,17A1.5,1.5 0 0,1 18,18.5M19.5,9.5H17V12H21.46L19.5,9.5M6,18.5A1.5,1.5 0 0,1 4.5,17A1.5,1.5 0 0,1 6,15.5A1.5,1.5 0 0,1 7.5,17A1.5,1.5 0 0,1 6,18.5M20,8L22.5,11.5V17H21A3,3 0 0,1 18,20A3,3 0 0,1 15,17H9A3,3 0 0,1 6,20A3,3 0 0,1 3,17H1V6C1,4.89 1.89,4 3,4H17V8H20M3,6V15H3.76C4.31,14.39 5.11,14 6,14C6.89,14 7.69,14.39 8.24,15H15V6H3Z"/></svg>`)))
 
 var usersIcon = theme.NewThemedResource(fyne.NewStaticResource("users.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M16,13C15.71,13 15.38,13 15.03,13.05C16.19,13.89 17,15 17,16.5V19H23V16.5C23,14.17 18.33,13 16,13M8,13C5.67,13 1,14.17 1,16.5V19H15V16.5C15,14.17 10.33,13 8,13M8,11A3,3 0 0,0 11,8A3,3 0 0,0 8,5A3,3 0 0,0 5,8A3,3 0 0,0 8,11M16,11A3,3 0 0,0 19,8A3,3 0 0,0 16,5A3,3 0 0,0 13,8A3,3 0 0,0 16,11Z"/></svg>`)))
 
@@ -216,7 +242,7 @@ func (u *UI) navItems() []navItem {
 		{"customers", "Customers", "Sales", theme.AccountIcon(), domain.PermCustomersView, u.customersScreen},
 		{"medicines", "Medicines", "Stock", theme.DocumentIcon(), domain.PermMedicinesView, u.medicinesScreen},
 		{"inventory", "Inventory", "Stock", theme.StorageIcon(), domain.PermInventoryView, u.inventoryScreen},
-		{"suppliers", "Suppliers", "Stock", theme.FolderIcon(), domain.PermSuppliersManage, u.suppliersScreen},
+		{"suppliers", "Suppliers", "Stock", truckIcon, domain.PermSuppliersManage, u.suppliersScreen},
 		{"purchases", "Purchases", "Stock", theme.DownloadIcon(), domain.PermPurchasesManage, u.purchasesScreen},
 		{"expenses", "Expenses", "Money", theme.FileTextIcon(), domain.PermExpensesManage, u.expensesScreen},
 		{"cash", "Cash Drawer", "Money", cashIcon, domain.PermCashManage, u.cashScreen},
@@ -230,6 +256,8 @@ func (u *UI) navItems() []navItem {
 func (u *UI) showMain() {
 	u.content = container.NewStack()
 	u.navBtns = map[string]*widget.Button{}
+	u.navBg = map[string]*canvas.Rectangle{}
+	u.navBar = map[string]*canvas.Rectangle{}
 	var navBox []fyne.CanvasObject
 	first := ""
 	lastGroup := ""
@@ -242,23 +270,38 @@ func (u *UI) showMain() {
 		if it.group != lastGroup {
 			if it.group != "" {
 				gap := canvas.NewRectangle(color.Transparent)
-				gap.SetMinSize(fyne.NewSize(180, 3))
-				navBox = append(navBox, gap, newSidebarSection(it.group))
+				gap.SetMinSize(fyne.NewSize(sidebarWidth, spaceS))
+				navBox = append(navBox, gap, container.NewPadded(newSidebarSection(it.group)))
 			}
 			lastGroup = it.group
 		}
 		if first == "" {
 			first = it.key
 		}
+		bg := canvas.NewRectangle(color.Transparent)
+		bar := canvas.NewRectangle(color.Transparent)
+		bar.SetMinSize(fyne.NewSize(4, 24))
 		b := widget.NewButtonWithIcon(it.label, it.icon, func() { u.navigate(it.key) })
 		b.Alignment = widget.ButtonAlignLeading
 		b.IconPlacement = widget.ButtonIconLeadingText
 		b.Importance = widget.LowImportance
 		u.navBtns[it.key] = b
-		navBox = append(navBox, container.NewGridWrap(fyne.NewSize(180, 25), b))
+		u.navBg[it.key] = bg
+		u.navBar[it.key] = bar
+		indent := canvas.NewRectangle(color.Transparent)
+		indent.SetMinSize(fyne.NewSize(spaceS, 1))
+		inner := container.NewHBox(bar, indent, b)
+		item := container.NewStack(bg, container.NewGridWrap(fyne.NewSize(sidebarWidth, 28), inner))
+		navBox = append(navBox, item)
 	}
 	sidebar := container.NewVScroll(container.New(sidebarLayout{}, navBox...))
-	sidebar.SetMinSize(fyne.NewSize(190, 0))
+	sidebar.SetMinSize(fyne.NewSize(sidebarWidth, 0))
+	sidebarBg := canvas.NewRectangle(SurfaceColor())
+	topPad := canvas.NewRectangle(color.Transparent)
+	topPad.SetMinSize(fyne.NewSize(1, spaceS))
+	bottomPad := canvas.NewRectangle(color.Transparent)
+	bottomPad.SetMinSize(fyne.NewSize(1, spaceS))
+	sidebarArea := container.NewStack(sidebarBg, container.NewBorder(topPad, bottomPad, nil, nil, sidebar))
 
 	name := u.settings.PharmacyName
 	if name == "" {
@@ -266,7 +309,7 @@ func (u *UI) showMain() {
 	}
 	header := []fyne.CanvasObject{widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})}
 	if _, ok := u.navBtns["pos"]; ok {
-		newSale := widget.NewButtonWithIcon("New Sale (Ctrl+N)", theme.ContentAddIcon(), u.newSale)
+		newSale := widget.NewButtonWithIcon("New sale (Ctrl+N)", theme.ContentAddIcon(), u.newSale)
 		newSale.Importance = widget.HighImportance
 		header = append(header, newSale)
 	}
@@ -280,10 +323,13 @@ func (u *UI) showMain() {
 		widget.ShowPopUpMenuAtRelativePosition(menu, u.win.Canvas(), fyne.NewPos(0, userBtn.MinSize().Height), userBtn)
 	}
 	header = append(header, spacer(), userBtn)
-	top := container.NewHBox(header...)
-	layout := container.NewBorder(container.NewVBox(top, widget.NewSeparator()), nil,
-		container.NewHBox(container.NewPadded(sidebar), widget.NewSeparator()), nil, u.content)
-	u.win.SetContent(layout)
+	topBg := canvas.NewRectangle(SurfaceColor())
+	top := container.NewStack(topBg, container.NewPadded(container.NewHBox(header...)))
+	pageBg := canvas.NewRectangle(BgPage())
+	left := container.NewHBox(sidebarArea, widget.NewSeparator())
+	shell := container.NewStack(pageBg, container.NewBorder(container.NewVBox(top, widget.NewSeparator()), nil,
+		left, nil, u.content))
+	u.win.SetContent(shell)
 
 	// Keyboard shortcuts for fast cashier work.
 	u.win.Canvas().AddShortcut(&desktop.CustomShortcut{KeyName: fyne.KeyF1}, func(fyne.Shortcut) { u.newSale() })
@@ -352,13 +398,23 @@ func (u *UI) navigate(key string) {
 		}
 		u.clearShortcutsExceptF1()
 		u.current = key
-		for k, b := range u.navBtns {
-			if k == key {
-				b.Importance = widget.HighImportance
-			} else {
-				b.Importance = widget.LowImportance
+		for k := range u.navBtns {
+			if bg, ok := u.navBg[k]; ok {
+				if k == key {
+					bg.FillColor = PrimaryTint()
+				} else {
+					bg.FillColor = color.Transparent
+				}
+				bg.Refresh()
 			}
-			b.Refresh()
+			if bar, ok := u.navBar[k]; ok {
+				if k == key {
+					bar.FillColor = PrimaryColor()
+				} else {
+					bar.FillColor = color.Transparent
+				}
+				bar.Refresh()
+			}
 		}
 		u.content.Objects = []fyne.CanvasObject{container.NewPadded(it.build())}
 		u.content.Refresh()

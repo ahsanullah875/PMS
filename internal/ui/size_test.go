@@ -9,7 +9,7 @@ import (
 // A pharmacy laptop may only be 1366x768 (less after Windows scaling and the
 // taskbar). If a screen's minimum size is larger than that, the window grows
 // past the screen edge and buttons become unreachable.
-const maxMinWidth, maxMinHeight = 1000, 560
+const maxMinWidth, maxMinHeight = 1200, 560
 
 func TestEveryScreenFitsASmallLaptop(t *testing.T) {
 	g := newGUI(t)

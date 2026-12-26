@@ -38,6 +38,8 @@ type UI struct {
 
 	content *fyne.Container // the area that shows the current screen
 	navBtns map[string]*widget.Button
+	navBg   map[string]*canvas.Rectangle
+	navBar  map[string]*canvas.Rectangle
 	current string
 	demo    bool
 

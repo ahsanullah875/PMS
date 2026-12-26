@@ -429,10 +429,11 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 		})
 		addTopBtn.Importance = widget.HighImportance
 	}
-	titleRow := container.NewHBox(title("Customers"), spacer())
+	var headerActions []fyne.CanvasObject
 	if addTopBtn != nil {
-		titleRow.Add(addTopBtn)
+		headerActions = append(headerActions, addTopBtn)
 	}
+	titleRow := pageHeader("Customers", headerActions...)
 
 	hintText := "View only. Ask an administrator or pharmacist to change customer accounts."
 	if canManage {

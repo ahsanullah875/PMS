@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -34,25 +36,8 @@ func (u *UI) dashboardScreen() fyne.CanvasObject {
 			u.fail(err)
 			return
 		}
-		card := func(titleText, value, note string, imp widget.Importance) fyne.CanvasObject {
-			t := widget.NewLabelWithStyle(titleText, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-			t.Wrapping = fyne.TextWrapWord
-			v := widget.NewLabelWithStyle(value, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-			v.SizeName = "subHeadingText"
-			v.Importance = imp
-			content := container.NewVBox(t, v)
-			if note != "" {
-				n := widget.NewLabel(note)
-				n.Wrapping = fyne.TextWrapWord
-				content.Add(n)
-			}
-			return widget.NewCard("", "", content)
-		}
-		stat := func(titleText, value string, imp widget.Importance) fyne.CanvasObject {
-			return card(titleText, value, "", imp)
-		}
-		alert := func(titleText, value, note string, imp widget.Importance, onTap func()) fyne.CanvasObject {
-			return newClickCard(card(titleText, value, note, imp), onTap)
+		section := func(text string) fyne.CanvasObject {
+			return sectionLabel(text)
 		}
 		warn := func(n int) widget.Importance {
 			if n > 0 {
@@ -60,84 +45,86 @@ func (u *UI) dashboardScreen() fyne.CanvasObject {
 			}
 			return widget.MediumImportance
 		}
-		section := func(text string) fyne.CanvasObject {
-			return widget.NewLabelWithStyle(text, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-		}
 
-		// Alerts come first so expired and low stock cannot be missed.
-		attention := container.NewGridWithColumns(3,
-			alert("Expired batches", fmt.Sprintf("%d", d.ExpiredBatches),
-				func() string {
-					if d.ExpiredBatches > 0 {
-						return "Needs attention: click to view"
-					}
-					return "None expired: click to view"
-				}(),
-				func() widget.Importance {
-					if d.ExpiredBatches > 0 {
-						return widget.DangerImportance
-					}
-					return widget.MediumImportance
-				}(), func() {
+		// 1. Today: large cards.
+		todayCards := container.NewGridWithColumns(4,
+			u.statCard("Revenue", u.fmtMoney(d.TodayTotal), widget.MediumImportance, true),
+			u.statCard("Gross profit", u.fmtMoney(d.TodayProfit), widget.MediumImportance, true),
+			u.statCard("Number of sales", fmt.Sprintf("%d", d.TodaySalesCount), widget.MediumImportance, true),
+			u.statCard("Cash / non-cash", u.fmtMoney(d.CashSales)+" / "+u.fmtMoney(d.NonCashSales), widget.MediumImportance, true),
+		)
+
+		// 2. Needs attention: compact list.
+		allClear := d.ExpiredBatches == 0 && d.NearExpiryBatches == 0 && d.LowStockCount == 0
+		var attention fyne.CanvasObject
+		if allClear {
+			attention = widget.NewLabel("All clear")
+			attention.(*widget.Label).Importance = widget.MediumImportance
+		} else {
+			attention = container.NewVBox(
+				attentionRow(theme.NewThemedResource(theme.ErrorIcon()), "Expired batches", d.ExpiredBatches, func() {
 					u.inventoryInitialFilter = 2
 					u.navigate("inventory")
 				}),
-			alert(fmt.Sprintf("Expiring within %d days", u.settings.NearExpiryDays), fmt.Sprintf("%d", d.NearExpiryBatches),
-				func() string {
-					if d.NearExpiryBatches > 0 {
-						return "Needs attention: click to view"
-					}
-					return "None expiring soon: click to view"
-				}(), warn(d.NearExpiryBatches), func() {
+				attentionRow(theme.NewThemedResource(theme.InfoIcon()), fmt.Sprintf("Expiring within %d days", u.settings.NearExpiryDays), d.NearExpiryBatches, func() {
 					u.inventoryInitialFilter = 1
 					u.navigate("inventory")
 				}),
-			alert("Low-stock medicines", fmt.Sprintf("%d", d.LowStockCount),
-				func() string {
-					if d.LowStockCount > 0 {
-						return "Needs attention: click to view"
-					}
-					return "None low: click to view"
-				}(), warn(d.LowStockCount), func() {
+				attentionRow(theme.NewThemedResource(theme.WarningIcon()), "Low-stock medicines", d.LowStockCount, func() {
 					u.reportsInitial = "Low-stock medicines"
 					u.navigate("reports")
 				}),
-		)
+			)
+		}
 
-		todayCards := container.NewGridWithColumns(4,
-			stat("Number of sales", fmt.Sprintf("%d", d.TodaySalesCount), widget.MediumImportance),
-			stat("Revenue", u.fmtMoney(d.TodayTotal), widget.MediumImportance),
-			stat("Refunded today", u.fmtMoney(d.TodayRefunds), widget.MediumImportance),
-			stat("Gross profit today", u.fmtMoney(d.TodayProfit), widget.MediumImportance),
-			stat("Expenses today", u.fmtMoney(d.TodayExpenses), widget.MediumImportance),
-			stat("Customer payments", u.fmtMoney(d.TodayCustomerPayments), widget.MediumImportance),
-			stat("Cash / non-cash", u.fmtMoney(d.CashSales)+" / "+u.fmtMoney(d.NonCashSales), widget.MediumImportance),
-			stat("Carts on hold", fmt.Sprintf("%d", d.HeldSalesCount), warn(d.HeldSalesCount)),
-		)
-		balances := container.NewGridWithColumns(3,
-			stat("Customer credit outstanding", u.fmtMoney(d.OutstandingCredit), warnMoney(d.OutstandingCredit)),
-			stat("Owed to suppliers", u.fmtMoney(d.SupplierPayable), warnMoney(d.SupplierPayable)),
-			stat("Active customers", fmt.Sprintf("%d", d.CustomerCount), widget.MediumImportance),
-		)
-
-		// Sales trend: a simple text bar per day (scaled to the busiest day).
+		// 3. Last 7 days chart.
 		var maxTotal int64
 		for _, r := range d.Trend {
 			if int64(r.Total) > maxTotal {
 				maxTotal = int64(r.Total)
 			}
 		}
-		trend := container.NewVBox(widget.NewLabelWithStyle("Last 7 days", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
+		trend := container.NewVBox(sectionLabel("Last 7 days"))
 		if maxTotal == 0 {
 			trend.Add(hint("No sales recorded in the last 7 days yet. The chart appears once there are sales."))
 		} else {
+			const trackWidth float32 = 320
 			for _, r := range d.Trend {
-				bar := int(float64(r.Total) / float64(maxTotal) * 40)
-				lbl := widget.NewLabel(fmt.Sprintf("%s  %s %s", r.Date, strings.Repeat("█", bar), u.fmtMoney(r.Total)))
-				lbl.TextStyle = fyne.TextStyle{Monospace: true}
-				trend.Add(lbl)
+				day := r.Date
+				if t, err := time.Parse("2006-01-02", r.Date); err == nil {
+					day = t.Format("Mon 02 Jan")
+				}
+				barWidth := float32(r.Total) / float32(maxTotal) * trackWidth
+				if barWidth < 2 && r.Total > 0 {
+					barWidth = 2
+				}
+				track := canvas.NewRectangle(colorBorder)
+				track.CornerRadius = radiusM
+				track.SetMinSize(fyne.NewSize(trackWidth, 14))
+				bar := canvas.NewRectangle(colorPrimary)
+				bar.CornerRadius = radiusM
+				bar.SetMinSize(fyne.NewSize(barWidth, 14))
+				dayLabel := widget.NewLabel(day)
+				amount := widget.NewLabelWithStyle(u.fmtMoney(r.Total), fyne.TextAlignTrailing, fyne.TextStyle{Bold: r.Total > 0})
+				row := container.NewHBox(
+					dayLabel,
+					container.NewStack(track, container.NewHBox(bar, spacer())),
+					amount,
+				)
+				trend.Add(row)
 			}
 		}
+
+		// 4. Secondary figures.
+		secondary := container.NewGridWithColumns(4,
+			u.statCard("Refunds", u.fmtMoney(d.TodayRefunds), widget.MediumImportance, false),
+			u.statCard("Expenses", u.fmtMoney(d.TodayExpenses), widget.MediumImportance, false),
+			u.statCard("Customer payments", u.fmtMoney(d.TodayCustomerPayments), widget.MediumImportance, false),
+			u.statCard("Held carts", fmt.Sprintf("%d", d.HeldSalesCount), warn(d.HeldSalesCount), false),
+			u.statCard("Credit outstanding", u.fmtMoney(d.OutstandingCredit), warnMoney(d.OutstandingCredit), false),
+			u.statCard("Supplier dues", u.fmtMoney(d.SupplierPayable), warnMoney(d.SupplierPayable), false),
+			u.statCard("Active customers", fmt.Sprintf("%d", d.CustomerCount), widget.MediumImportance, false),
+		)
 
 		recent := newDataTable([]string{"Receipt", "Time", "Cashier", "Customer", "Payment", "Total", "Due"}, []float32{110, 140, 120, 160, 90, 100, 90})
 		var rows [][]string
@@ -149,6 +136,7 @@ func (u *UI) dashboardScreen() fyne.CanvasObject {
 			rows = append(rows, []string{s.ReceiptNumber, s.CreatedAt.Local().Format("2006-01-02 15:04"), s.CashierName,
 				customer, string(s.PaymentStatus), u.fmtMoney(s.Total), u.fmtMoney(s.DueAmount)})
 		}
+		recent.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing})
 		recent.SetRows(rows)
 
 		topMeds := newDataTable([]string{"Medicine", "Strength", "Units sold", "Units returned", "Revenue at selling price"},
@@ -158,6 +146,7 @@ func (u *UI) dashboardScreen() fyne.CanvasObject {
 			mrows = append(mrows, []string{m.Name, m.Strength, strconv.FormatInt(m.UnitsSold, 10),
 				strconv.FormatInt(m.UnitsReturned, 10), u.fmtMoney(m.GrossRevenue)})
 		}
+		topMeds.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing})
 		topMeds.SetRows(mrows)
 
 		returns := newDataTable([]string{"Return", "When", "Kind", "Refund", "Credit applied", "Cash refund", "Reason"},
@@ -167,13 +156,14 @@ func (u *UI) dashboardScreen() fyne.CanvasObject {
 			rrows = append(rrows, []string{r.ReturnNumber, r.CreatedAt.Local().Format("2006-01-02 15:04"), r.Kind,
 				u.fmtMoney(r.RefundAmount), u.fmtMoney(r.CreditApplied), u.fmtMoney(r.CashRefund), r.Reason})
 		}
+		returns.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignLeading})
 		returns.SetRows(rrows)
 
 		body.Objects = []fyne.CanvasObject{
-			section("Needs attention"), attention,
 			section("Today"), todayCards,
-			section("Balances"), balances,
+			section("Needs attention"), attention,
 			trend,
+			section("Secondary figures"), secondary,
 			section("Recent transactions"),
 			container.NewGridWrap(fyne.NewSize(780, 260), recent),
 			section("Top medicines today"),
@@ -185,7 +175,7 @@ func (u *UI) dashboardScreen() fyne.CanvasObject {
 	}
 	load()
 	refresh := widget.NewButton("Refresh", load)
-	return container.NewBorder(container.NewHBox(title("Dashboard"), spacer(), refresh), nil, nil, nil, container.NewVScroll(body))
+	return container.NewBorder(pageHeader("Dashboard", refresh), nil, nil, nil, container.NewVScroll(body))
 }
 
 // ---- medicines -------------------------------------------------------------

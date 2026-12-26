@@ -375,7 +375,7 @@ func (u *UI) salesScreen() fyne.CanvasObject {
 		actionRow = container.NewBorder(nil, nil, nil, cancelBtn, leftActions)
 	}
 	top := container.NewVBox(
-		title("Sales History"),
+		pageHeader("Sales History", newSaleBtn),
 		quickRow,
 		dateRow,
 		filterRow,

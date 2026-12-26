@@ -24,6 +24,39 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 
 	table := newDataTable([]string{"Opened", "Opened by", "Opening", "Closed", "Closed by", "Expected", "Counted", "Difference", "Notes"},
 		[]float32{140, 120, 100, 140, 120, 100, 100, 100, 220})
+	aligns := make([]fyne.TextAlign, 9)
+	for _, c := range []int{2, 5, 6, 7} {
+		aligns[c] = fyne.TextAlignTrailing
+	}
+	table.SetColumnAlignments(aligns)
+
+	stateMsg := widget.NewLabel("Loading cash sessions...")
+	stateMsg.Alignment = fyne.TextAlignCenter
+	stateMsg.Wrapping = fyne.TextWrapWord
+	stateMsg.Importance = widget.MediumImportance
+	stateDetail := widget.NewLabel("")
+	stateDetail.Alignment = fyne.TextAlignCenter
+	stateDetail.Wrapping = fyne.TextWrapWord
+	stateActions := container.NewHBox()
+	stateContent := container.NewVBox(stateMsg, stateDetail, container.NewCenter(stateActions))
+	stateBox := container.NewCenter(container.NewGridWrap(fyne.NewSize(460, 140), stateContent))
+	setState := func(msg, detail string, actions ...fyne.CanvasObject) {
+		stateMsg.SetText(msg)
+		stateDetail.SetText(detail)
+		stateActions.Objects = actions
+		stateActions.Refresh()
+		stateBox.Refresh()
+		table.Hide()
+		stateBox.Show()
+	}
+	hideState := func() {
+		stateMsg.SetText("")
+		stateDetail.SetText("")
+		stateActions.Objects = nil
+		stateActions.Refresh()
+		table.Show()
+		stateBox.Hide()
+	}
 
 	var openBtn, adjustBtn, closeBtn *widget.Button
 	var load func()
@@ -39,8 +72,11 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 			summaryL.SetText("Open a drawer at the start of a shift so cash sales, refunds, expenses and adjustments are compared with a counted amount at the end.")
 			if openBtn != nil {
 				openBtn.Enable()
+				openBtn.Importance = widget.HighImportance
 				adjustBtn.Disable()
+				adjustBtn.Importance = widget.MediumImportance
 				closeBtn.Disable()
+				closeBtn.Importance = widget.MediumImportance
 			}
 		} else {
 			status.SetText(fmt.Sprintf("Drawer open since %s by %s. Opening cash %s.",
@@ -55,8 +91,11 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 			}
 			if openBtn != nil {
 				openBtn.Disable()
+				openBtn.Importance = widget.MediumImportance
 				adjustBtn.Enable()
+				adjustBtn.Importance = widget.MediumImportance
 				closeBtn.Enable()
+				closeBtn.Importance = widget.HighImportance
 			}
 		}
 		sessions, err := u.app.ListCashSessions(u.ctx(), u.token)
@@ -77,6 +116,13 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 				u.fmtMoney(s.ClosingCash), u.fmtMoney(s.Difference), s.Notes})
 		}
 		table.SetRows(rows)
+		if len(sessions) == 0 {
+			if openBtn != nil {
+				setState("No cash sessions yet", "Open a drawer to start tracking cash.", openBtn)
+			}
+		} else {
+			hideState()
+		}
 	}
 
 	openBtn = widget.NewButton("Open drawer", func() {
@@ -155,5 +201,5 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 		container.NewHBox(openBtn, adjustBtn, closeBtn, spacer(), refresh),
 		status, summaryL,
 		hint("Expected cash = opening cash + cash sales - cash refunds + customer payments - supplier payments + supplier refunds - cash expenses + adjustments. Cash expenses dated today are linked to the open shift so same-day shifts do not double-count them. Card and wallet payments are not in the drawer."))
-	return container.NewBorder(top, nil, nil, nil, table)
+	return container.NewBorder(top, nil, nil, nil, container.NewStack(table, stateBox))
 }

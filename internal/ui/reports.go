@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -150,6 +151,19 @@ func (u *UI) reportsScreen() fyne.CanvasObject {
 			}
 		}
 		table.SetColumns(tb.Columns, widths)
+		aligns := make([]fyne.TextAlign, len(tb.Columns))
+		for c, col := range tb.Columns {
+			l := strings.ToLower(col)
+			if strings.Contains(l, "amount") || strings.Contains(l, "total") || strings.Contains(l, "price") ||
+				strings.Contains(l, "cost") || strings.Contains(l, "value") || strings.Contains(l, "balance") ||
+				strings.Contains(l, "subtotal") || strings.Contains(l, "tax") || strings.Contains(l, "net") ||
+				strings.Contains(l, "paid") || strings.Contains(l, "due") || strings.Contains(l, "refund") ||
+				strings.Contains(l, "discount") || strings.Contains(l, "opening") || strings.Contains(l, "expected") ||
+				strings.Contains(l, "counted") || strings.Contains(l, "difference") {
+				aligns[c] = fyne.TextAlignTrailing
+			}
+		}
+		table.SetColumnAlignments(aligns)
 		table.SetRows(tb.Rows)
 		note.SetText(def.note)
 		if len(tb.Rows) == 0 {
@@ -195,7 +209,6 @@ func (u *UI) reportsScreen() fyne.CanvasObject {
 	})
 	filters := container.NewHBox(widget.NewLabel("Report"), container.NewGridWrap(fyne.NewSize(260, 36), kind),
 		widget.NewLabel("From"), container.NewGridWrap(fyne.NewSize(150, 36), from),
-		widget.NewLabel("To"), container.NewGridWrap(fyne.NewSize(150, 36), to))
-	actions := container.NewHBox(runBtn, export)
-	return container.NewBorder(container.NewVBox(title("Reports"), filters, actions, note), nil, nil, nil, table)
+		widget.NewLabel("To"), container.NewGridWrap(fyne.NewSize(150, 36), to), export)
+	return container.NewBorder(container.NewVBox(pageHeader("Reports", runBtn), filters, note), nil, nil, nil, table)
 }
