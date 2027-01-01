@@ -76,6 +76,12 @@ func (r Role) Can(p Permission) bool {
 	return false
 }
 
+// Permissions returns the permissions held by r. The returned slice can be
+// modified without changing the role's permission policy.
+func (r Role) Permissions() []Permission {
+	return append([]Permission(nil), rolePermissions[r]...)
+}
+
 // User is someone who can log in.
 type User struct {
 	ID           int64

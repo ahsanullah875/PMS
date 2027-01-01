@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image/color"
 	"net/url"
 	"strconv"
 	"strings"
@@ -12,13 +13,16 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"pharmacy-pos/internal/application"
 	"pharmacy-pos/internal/domain"
+	"pharmacy-pos/internal/infrastructure/repository"
 	"pharmacy-pos/internal/money"
 )
 
@@ -55,6 +59,20 @@ func methodLabel(m domain.PaymentMethod) string {
 	return string(m)
 }
 
+func posStockLabel(sellable int64, unit string, hasExpiredStock bool) string {
+	if sellable <= 0 {
+		if hasExpiredStock {
+			return "Expired"
+		}
+		return "Out of stock"
+	}
+	label := fmt.Sprintf("%d %s", sellable, unit)
+	if hasExpiredStock {
+		label += ", Expired"
+	}
+	return label
+}
+
 func (u *UI) posScreen() fyne.CanvasObject {
 	// Every checkout attempt carries a unique submission id so a double click,
 	// a retry after a network hiccup or the same cart submitted twice can never
@@ -65,9 +83,22 @@ func (u *UI) posScreen() fyne.CanvasObject {
 
 	// ---- left side: search and results -----------------------------------
 	search := widget.NewEntry()
-	search.SetPlaceHolder("Scan barcode or type a medicine name, then press Enter   (F2)")
+	search.SetPlaceHolder("Scan barcode or type a medicine name (F2)")
 	u.posSearch = search
-	results := newDataTable([]string{"Medicine", "Strength", "Form", "Price", "In stock"}, []float32{200, 80, 80, 70, 110})
+	resultsMin := []float32{88, 68, 62, 90}
+	results := newDataTable([]string{"Medicine", "Strength", "Price", "Stock"}, resultsMin)
+	results.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing})
+	results.SetFlexibleColumns(resultsMin, []float32{3, 0, 0, 1})
+	results.styleCell = func(_, col int, text string) cellStyle {
+		st := cellStyle{text: text}
+		if col == 3 && (strings.Contains(text, "Expired") || text == "Out of stock") {
+			st.bold = true
+			st.importance = widget.DangerImportance
+			st.badge = theme.ColorNameError
+			st.badgeBackground = DangerBgColor()
+		}
+		return st
+	}
 	var found []domain.Medicine
 	resultsHint := hint("Click a result to add one unit to the cart. Prices shown are for the batch that will be sold first (soonest expiry).")
 	resultsMsg := widget.NewLabel("Type to search...")
@@ -97,6 +128,39 @@ func (u *UI) posScreen() fyne.CanvasObject {
 			u.fail(err)
 			return
 		}
+		expiredBatches, err := u.app.ListBatches(u.ctx(), u.token, repository.BatchFilter{
+			Search: term, ExpiredOnly: true, NoLimit: true,
+		})
+		if err != nil {
+			u.fail(err)
+			return
+		}
+		expiredByMedicine := make(map[int64]bool, len(expiredBatches))
+		for _, batch := range expiredBatches {
+			expiredByMedicine[batch.MedicineID] = true
+		}
+		termLower := strings.ToLower(term)
+		for _, item := range list {
+			m := item.Medicine
+			if expiredByMedicine[m.ID] || !strings.Contains(strings.ToLower(m.Brand), termLower) {
+				continue
+			}
+			if strings.Contains(strings.ToLower(m.Name), termLower) ||
+				strings.Contains(strings.ToLower(m.GenericName), termLower) ||
+				strings.Contains(strings.ToLower(m.Barcode), termLower) {
+				continue
+			}
+			brandBatches, err := u.app.ListBatches(u.ctx(), u.token, repository.BatchFilter{
+				MedicineID: m.ID, ExpiredOnly: true, NoLimit: true,
+			})
+			if err != nil {
+				u.fail(err)
+				return
+			}
+			if len(brandBatches) > 0 {
+				expiredByMedicine[m.ID] = true
+			}
+		}
 		found = nil
 		var rows [][]string
 		for _, item := range list {
@@ -104,9 +168,10 @@ func (u *UI) posScreen() fyne.CanvasObject {
 			found = append(found, m)
 			price := "-"
 			if item.HasPrice {
-				price = item.UnitPrice.String()
+				price = u.fmtMoney(item.UnitPrice)
 			}
-			rows = append(rows, []string{m.Name, m.Strength, m.DosageForm, price, fmt.Sprintf("%d %s", item.SellableQty, m.StockUnit)})
+			stock := posStockLabel(item.SellableQty, m.StockUnit, expiredByMedicine[m.ID])
+			rows = append(rows, []string{m.Name, m.Strength, price, stock})
 		}
 		results.SetRows(rows)
 		if len(list) == 0 {
@@ -125,26 +190,29 @@ func (u *UI) posScreen() fyne.CanvasObject {
 		if row >= 0 && row < len(found) {
 			addToCart(found[row], 1)
 			results.UnselectAll()
-			u.win.Canvas().Focus(search)
 		}
 	}
 
 	// ---- right side: cart, customer, totals, payment ----------------------
-	cartTable := newDataTable([]string{"Medicine", "Qty", "Price", "Total"}, []float32{130, 120, 60, 70})
-	subtotalL, discountL, taxL, totalL := widget.NewLabel("-"), widget.NewLabel("-"), widget.NewLabel("-"), widget.NewLabelWithStyle("-", fyne.TextAlignTrailing, fyne.TextStyle{Bold: true})
-	totalL.SizeName = "headingText"
+	cartMin := []float32{88, 40, 62, 62}
+	cartTable := newDataTable([]string{"Medicine", "Qty", "Price", "Total"}, cartMin)
+	cartTable.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing})
+	cartTable.SetFlexibleColumns(cartMin, []float32{3, 0, 0, 1})
+	cartEmpty := widget.NewLabel("Cart is empty.\nSearch for a medicine or scan a barcode to add it.")
+	cartEmpty.Alignment = fyne.TextAlignCenter
+	cartEmpty.Wrapping = fyne.TextWrapWord
+	cartEmpty.Importance = widget.MediumImportance
+	subtotalL := widget.NewLabelWithStyle("-", fyne.TextAlignTrailing, fyne.TextStyle{})
+	discountL := widget.NewLabelWithStyle("-", fyne.TextAlignTrailing, fyne.TextStyle{})
+	taxL := widget.NewLabelWithStyle("-", fyne.TextAlignTrailing, fyne.TextStyle{})
+	totalL := widget.NewLabelWithStyle("-", fyne.TextAlignTrailing, fyne.TextStyle{Bold: true})
+	totalL.SizeName = SizeNameLargeFigure
 	changeDueL := widget.NewLabelWithStyle("-", fyne.TextAlignTrailing, fyne.TextStyle{Bold: true})
-	changeDueL.SizeName = "headingText"
 	feedbackL := widget.NewLabel("")
 	feedbackL.Wrapping = fyne.TextWrapWord
 	feedbackL.TextStyle = fyne.TextStyle{Bold: true}
 	showFeedback := func(text string) {
 		feedbackL.SetText(text)
-		if text == "" {
-			feedbackL.Hide()
-		} else {
-			feedbackL.Show()
-		}
 	}
 
 	discount := widget.NewEntry()
@@ -159,7 +227,7 @@ func (u *UI) posScreen() fyne.CanvasObject {
 	tendered := widget.NewEntry()
 	tendered.SetPlaceHolder("amount received")
 	tendered.SetText(u.posTendered)
-	completeBtn := widget.NewButton("Complete Sale (F9)", nil)
+	completeBtn := widget.NewButton("Complete sale (F9)", nil)
 	completeBtn.Importance = widget.HighImportance
 
 	// Customer account selection. Walk-in customers are cash-only; selecting an
@@ -203,7 +271,10 @@ func (u *UI) posScreen() fyne.CanvasObject {
 	}
 
 	// Split payments: a list of tenders added before checkout.
-	payTable := newDataTable([]string{"Method", "Amount", "Received", "Change", "Reference"}, []float32{120, 80, 80, 70, 120})
+	payMin := []float32{95, 62, 62, 55, 80}
+	payTable := newDataTable([]string{"Method", "Amount", "Received", "Change", "Reference"}, payMin)
+	payTable.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignLeading})
+	payTable.SetFlexibleColumns(payMin, []float32{1.5, 0, 0, 0, 1})
 	paySummary := widget.NewLabel("")
 	paySummary.Wrapping = fyne.TextWrapWord
 	addPaymentBtn := widget.NewButton("Add payment", nil)
@@ -233,7 +304,7 @@ func (u *UI) posScreen() fyne.CanvasObject {
 			if p.Method == domain.PayCash && p.Tendered > p.Amount {
 				change = p.Tendered - p.Amount
 			}
-			rows = append(rows, []string{methodLabel(p.Method), p.Amount.String(), p.Tendered.String(), change.String(), p.Reference})
+			rows = append(rows, []string{methodLabel(p.Method), u.fmtMoney(p.Amount), u.fmtMoney(p.Tendered), u.fmtMoney(change), p.Reference})
 		}
 		payTable.SetRows(rows)
 		if len(u.posPayments) == 0 {
@@ -444,9 +515,9 @@ func (u *UI) posScreen() fyne.CanvasObject {
 				for _, l := range application.GroupSaleLines(u.posPreview.Items) {
 					price := "mixed"
 					if len(l.UnitPrices) > 0 && l.UnitPrices[0] == l.UnitPrices[len(l.UnitPrices)-1] {
-						price = l.UnitPrices[0].String()
+						price = u.fmtMoney(l.UnitPrices[0])
 					}
-					rows = append(rows, []string{l.MedicineName, strconv.FormatInt(l.Quantity, 10), price, l.LineTotal.String()})
+					rows = append(rows, []string{l.MedicineName, strconv.FormatInt(l.Quantity, 10), price, u.fmtMoney(l.LineTotal)})
 				}
 			}
 		}
@@ -456,6 +527,11 @@ func (u *UI) posScreen() fyne.CanvasObject {
 			}
 		}
 		cartTable.SetRows(rows)
+		if len(u.posCart) == 0 {
+			cartEmpty.Show()
+		} else {
+			cartEmpty.Hide()
+		}
 		if len(u.posCart) == 0 {
 			// An empty cart has no financial state: no discount, cash, split
 			// payments or pending customer balance may survive into the next sale.
@@ -493,44 +569,25 @@ func (u *UI) posScreen() fyne.CanvasObject {
 			if u.posCart[i].med.ID == m.ID {
 				u.posCart[i].qty += qty
 				refreshCart()
+				search.SetText("")
+				u.win.Canvas().Focus(search)
 				return
 			}
 		}
 		u.posCart = append(u.posCart, cartLine{med: m, qty: qty})
 		refreshCart()
+		search.SetText("")
+		u.win.Canvas().Focus(search)
 	}
 
-	selLine := func() (int, bool) {
-		if cartTable.selected < 0 || cartTable.selected >= len(u.posCart) {
-			u.info("Select a cart line", "Click a line in the cart first.")
-			return 0, false
-		}
-		return int(cartTable.selected), true
-	}
-	plus := widget.NewButton("+1", func() {
-		if i, ok := selLine(); ok {
-			u.posCart[i].qty++
-			keep := i
-			refreshCart()
-			cartTable.Select(widget.TableCellID{Row: keep, Col: 0})
-		}
-	})
-	minus := widget.NewButton("-1", func() {
-		if i, ok := selLine(); ok && u.posCart[i].qty > 1 {
-			u.posCart[i].qty--
-			keep := i
-			refreshCart()
-			cartTable.Select(widget.TableCellID{Row: keep, Col: 0})
-		}
-	})
-	setQty := widget.NewButton("Set quantity", func() {
-		i, ok := selLine()
-		if !ok {
+	editQuantity := func(i int) {
+		if i < 0 || i >= len(u.posCart) {
 			return
 		}
 		q := widget.NewEntry()
 		q.SetText(strconv.FormatInt(u.posCart[i].qty, 10))
-		u.formDialog("Quantity", "OK", widget.NewForm(widget.NewFormItem(u.posCart[i].med.Name+" ("+u.posCart[i].med.StockUnit+"s)", q)), fyne.NewSize(420, 170), func() error {
+		form := container.NewVBox(fieldLabel("Quantity"), tall(q))
+		u.formDialog("Set quantity", "Set quantity", form, fyne.NewSize(420, 190), func() error {
 			n, err := parseQty(q.Text)
 			if err != nil {
 				return err
@@ -539,22 +596,18 @@ func (u *UI) posScreen() fyne.CanvasObject {
 				return errors.New("quantity must be greater than zero")
 			}
 			u.posCart[i].qty = n
+			keep := i
 			refreshCart()
+			cartTable.Select(widget.TableCellID{Row: keep, Col: 0})
 			return nil
 		})
-	})
-	remove := widget.NewButton("Remove", func() {
-		if i, ok := selLine(); ok {
-			u.posCart = append(u.posCart[:i], u.posCart[i+1:]...)
-			refreshCart()
-		}
-	})
-	_ = plus
-	_ = minus
-	_ = setQty
-	_ = remove
+		u.win.Canvas().Focus(q)
+	}
+	cartTable.onEnter = func() {
+		editQuantity(cartTable.selected)
+	}
 	clear := widget.NewButton("Clear cart", func() {
-		u.confirm("Clear cart", "Remove all items from the cart?", func() {
+		u.confirmAction("Clear cart", "Remove all items from the cart?", "Clear cart", func() {
 			u.posCart = nil
 			u.posDiscount = ""
 			u.posTendered = ""
@@ -799,27 +852,67 @@ func (u *UI) posScreen() fyne.CanvasObject {
 	splitBtn := widget.NewButton("Split payment", func() {
 		u.splitPaymentDialog(addPaymentBtn, removePaymentBtn, clearPaymentsBtn, payTable, paySummary)
 	})
-	pay := widget.NewForm(
-		widget.NewFormItem("Payment", container.NewBorder(nil, nil, nil, splitBtn, method)),
-		widget.NewFormItem("Cash received (F8)", tendered))
-	discountLine := container.NewBorder(nil, nil, nil, discountL, discount)
-	totals := container.NewGridWithColumns(2,
-		container.NewBorder(nil, nil, widget.NewLabel("Subtotal"), nil, subtotalL),
-		container.NewBorder(nil, nil, widget.NewLabel("Discount"), nil, discountLine),
-		container.NewBorder(nil, nil, widget.NewLabel(u.taxLabel()), nil, taxL),
-		container.NewBorder(nil, nil, widget.NewLabelWithStyle("TOTAL", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), nil, totalL))
-	customerRow := container.NewBorder(nil, nil, nil, newCustomerBtn, customerSel)
-	top := container.NewVBox(
-		container.NewBorder(nil, nil, nil, container.NewHBox(clear, hold, resume), container.NewHBox(widget.NewLabelWithStyle("Cart", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))),
-		customerRow)
-	changeRow := container.NewBorder(nil, nil, widget.NewLabelWithStyle("Change due", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), nil, changeDueL)
-	bottom := container.NewVBox(widget.NewSeparator(), totals, pay, changeRow, customerInfo, feedbackL, completeBtn)
-	right := container.NewBorder(top, bottom, nil, nil, cartTable)
-	left := container.NewBorder(container.NewVBox(title("Point of Sale"), search, resultsHint, resultsMsg), nil, nil, nil, results)
-	split := container.NewHSplit(left, right)
-	split.Offset = 0.58
+	// ---- layout: search left, cart centre, payment right --------------
+	caption := func(text string) *widget.Label {
+		l := widget.NewLabel(text)
+		l.Importance = widget.MediumImportance
+		return l
+	}
+	moneyLine := func(name string, value, field fyne.CanvasObject) fyne.CanvasObject {
+		if field == nil {
+			return container.NewBorder(nil, nil, caption(name), nil, value)
+		}
+		return container.NewBorder(nil, nil, caption(name), value, field)
+	}
+	clear.Importance, hold.Importance, resume.Importance = widget.LowImportance, widget.LowImportance, widget.LowImportance
+
+	var customerAction fyne.CanvasObject
+	if u.user.Role.Can(domain.PermCustomersManage) {
+		customerAction = tall(newCustomerBtn)
+	}
+	customerRow := container.NewBorder(nil, nil, caption("Customer"), customerAction, tall(customerSel))
+
+	leftTop := container.NewVBox(
+		fieldLabel("Find medicine"), tall(search), resultsHint, resultsMsg,
+		container.NewStack(func() fyne.CanvasObject {
+			r := canvas.NewRectangle(color.Transparent)
+			r.SetMinSize(fyne.NewSize(0, 180))
+			return r
+		}(), container.NewVScroll(results)))
+	cartHint := hint("Select a cart row and press Enter to edit its quantity.")
+	leftPanel := container.NewBorder(leftTop, cartHint, nil, nil, container.NewStack(cartTable, cartEmpty))
+
+	totalName := widget.NewLabelWithStyle("Total", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	totalName.SizeName = theme.SizeNameSubHeadingText
+	changeName := widget.NewLabelWithStyle("Change due", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	changeName.SizeName = theme.SizeNameSubHeadingText
+	payTop := container.New(verticalGapLayout{gap: spaceXS},
+		sectionLabel("Payment"),
+		customerRow,
+		customerInfo,
+		container.NewGridWithColumns(2,
+			moneyLine("Subtotal", subtotalL, nil),
+			moneyLine(u.taxLabel(), taxL, nil)),
+		moneyLine("Discount", discountL, tall(discount)),
+		container.NewBorder(nil, nil, totalName, nil, totalL),
+		container.NewBorder(nil, nil, changeName, nil, changeDueL),
+		widget.NewSeparator(),
+		fieldLabel("Payment method"),
+		container.NewBorder(nil, nil, nil, tall(splitBtn), tall(method)),
+		fieldLabel("Cash received (F8)"),
+		tall(tendered),
+		feedbackL,
+	)
+	cartActions := container.NewHBox(tall(hold), tall(resume), tall(clear))
+	rightPanel := surfaceCardWithPadding(container.NewBorder(
+		payTop,
+		container.NewVBox(tall(completeBtn), cartActions),
+		nil, nil, nil,
+	), spaceL)
+
+	split := container.New(weightedLayout{weights: []float32{2, 1}, gap: spaceL}, leftPanel, rightPanel)
 	refreshCart()
-	return split
+	return container.NewBorder(u.pageHeader("Point of Sale"), nil, nil, nil, container.NewVScroll(split))
 }
 
 // splitPaymentDialog keeps the split-payment controls out of the checkout

@@ -35,7 +35,7 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 		colLastSale
 	)
 	cols := []string{"Customer", "Phone", "Credit limit", "Outstanding", "Available", "Sales", "Last sale"}
-	widths := []float32{260, 130, 130, 130, 185, 60, 140}
+	widths := []float32{140, 100, 95, 100, 150, 50, 110}
 	aligns := make([]fyne.TextAlign, len(cols))
 	for _, col := range []int{colCreditLimit, colOutstanding, colAvailable, colSales} {
 		aligns[col] = fyne.TextAlignTrailing
@@ -47,6 +47,7 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 	showArchived := widget.NewCheck("Show archived", nil)
 	table := newDataTable(cols, widths)
 	table.SetColumnAlignments(aligns)
+	table.SetFlexibleColumns(widths, []float32{3, 1, 0, 0, 0, 0, 1})
 
 	var raw, customers []domain.Customer
 	sortCol, sortAsc := -1, true
@@ -147,7 +148,7 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 	stateDetail.Alignment = fyne.TextAlignCenter
 	stateDetail.Wrapping = fyne.TextWrapWord
 	stateActions := container.NewHBox()
-	stateContent := container.NewVBox(stateMsg, stateDetail, container.NewCenter(stateActions))
+	stateContent := container.New(verticalGapLayout{gap: spaceS}, stateMsg, stateDetail, container.NewCenter(stateActions))
 	// Constrain the width so wrapped messages stay readable instead of
 	// collapsing to the width of their longest word.
 	stateBox := container.NewCenter(container.NewGridWrap(fyne.NewSize(460, 140), stateContent))
@@ -259,11 +260,11 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 		}
 		if query != "" {
 			setState("No customers match your search",
-				fmt.Sprintf("No customer name or phone number matches %q.", query), clearSearchBtn)
+				fmt.Sprintf("No customer name or phone number matches %q.", query), tall(clearSearchBtn))
 			return
 		}
 		if canManage {
-			setState("No customers yet", "Add a customer to start tracking credit sales and payments.", emptyAddBtn)
+			setState("No customers yet", "Add a customer to start tracking credit sales and payments.", tall(emptyAddBtn))
 		} else {
 			setState("No customers yet", "Ask an administrator or pharmacist to add the first customer account.")
 		}
@@ -280,7 +281,7 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 				return
 			}
 			summary.SetText("")
-			setState("Could not load customers", application.Friendly(err), retryBtn)
+			setState("Could not load customers", application.Friendly(err), tall(retryBtn))
 			return
 		}
 		raw = list
@@ -375,7 +376,7 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 				u.customerForm(c, reload)
 			}
 		})
-		bar.Add(editBtn)
+		bar.Add(tall(editBtn))
 	}
 	if canPay {
 		payBtn = widget.NewButton("Record payment", func() {
@@ -383,7 +384,7 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 				u.customerPaymentDialog(c, reload)
 			}
 		})
-		bar.Add(payBtn)
+		bar.Add(tall(payBtn))
 	}
 	if canView {
 		statementBtn = widget.NewButton("Statement", func() {
@@ -391,7 +392,7 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 				u.customerStatementDialog(c)
 			}
 		})
-		bar.Add(statementBtn)
+		bar.Add(tall(statementBtn))
 	}
 	if canManage {
 		archiveBtn = widget.NewButton("Archive", func() {
@@ -400,8 +401,9 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 				return
 			}
 			if c.Active {
-				u.confirm("Archive customer",
+				u.confirmAction("Archive customer",
 					fmt.Sprintf("Archive %q?\n\nThe customer can no longer buy on credit. Their sales and payments stay in the records.", c.Name),
+					"Archive customer",
 					func() {
 						if err := u.app.ArchiveCustomer(u.ctx(), u.token, c.ID); err != nil {
 							u.fail(err)
@@ -418,7 +420,7 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 			}
 			reload()
 		})
-		bar.Add(archiveBtn)
+		bar.Add(tall(archiveBtn))
 	}
 	updateActions()
 
@@ -433,7 +435,10 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 	if addTopBtn != nil {
 		headerActions = append(headerActions, addTopBtn)
 	}
-	titleRow := pageHeader("Customers", headerActions...)
+	if addTopBtn != nil {
+		headerActions[0] = tall(addTopBtn)
+	}
+	titleRow := u.pageHeader("Customers", headerActions...)
 
 	hintText := "View only. Ask an administrator or pharmacist to change customer accounts."
 	if canManage {
@@ -445,13 +450,15 @@ func (u *UI) customersScreen() fyne.CanvasObject {
 	shortHint.SizeName = theme.SizeNameCaptionText
 	shortHint.Importance = widget.LowImportance
 	shortHint.Wrapping = fyne.TextWrapWord
-	top := container.NewVBox(
-		titleRow,
-		summary,
-		container.NewBorder(nil, nil, nil, showArchived, search),
-		bar,
+	searchRow := container.NewBorder(nil, nil, nil,
+		container.NewGridWrap(fyne.NewSize(145, 44), container.NewCenter(showArchived)),
+		container.NewVBox(fieldLabel("Search customers"), tall(search)))
+	customerFilters := surfaceCardWithPadding(container.New(verticalGapLayout{gap: spaceS},
+		searchRow,
+		container.NewBorder(nil, nil, bar, nil, summary),
 		shortHint,
-	)
+	), spaceL)
+	top := container.New(verticalGapLayout{gap: spaceM}, titleRow, customerFilters)
 
 	// Ctrl+F focuses search from anywhere on the screen. Escape clears it even
 	// when no widget currently has keyboard focus.
@@ -502,12 +509,12 @@ func (u *UI) customerForm(c domain.Customer, onSaved func()) {
 	limit.SetText(c.CreditLimit.String())
 	limit.SetPlaceHolder("0.00 for cash only")
 
-	content := container.NewVScroll(widget.NewForm(
-		widget.NewFormItem("Customer name *", name),
-		widget.NewFormItem("Phone", phone),
-		widget.NewFormItem("Address", address),
-		widget.NewFormItem("Notes", notes),
-		widget.NewFormItem("Credit limit", limit),
+	content := container.NewVScroll(container.New(verticalGapLayout{gap: spaceM},
+		container.NewVBox(fieldLabel("Customer name *"), tall(name)),
+		container.NewVBox(fieldLabel("Phone"), tall(phone)),
+		container.NewVBox(fieldLabel("Address"), tall(address)),
+		container.NewVBox(fieldLabel("Notes"), notes),
+		container.NewVBox(fieldLabel("Credit limit"), tall(limit)),
 	))
 	heading := "Add customer"
 	if editing {
@@ -530,6 +537,7 @@ func (u *UI) customerForm(c domain.Customer, onSaved func()) {
 		onSaved()
 		return nil
 	})
+	u.win.Canvas().Focus(name)
 }
 
 func (u *UI) customerPaymentDialog(c domain.Customer, onSaved func()) {
@@ -547,11 +555,11 @@ func (u *UI) customerPaymentDialog(c domain.Customer, onSaved func()) {
 	notes.SetPlaceHolder("optional")
 	content := container.NewVBox(
 		widget.NewLabel(fmt.Sprintf("%s owes %s (credit limit %s).", c.Name, u.fmtMoney(c.Outstanding), u.fmtMoney(c.CreditLimit))),
-		widget.NewForm(
-			widget.NewFormItem("Amount", amount),
-			widget.NewFormItem("Method", method),
-			widget.NewFormItem("Reference", ref),
-			widget.NewFormItem("Notes", notes)),
+		container.New(verticalGapLayout{gap: spaceS},
+			container.NewVBox(fieldLabel("Amount"), tall(amount)),
+			container.NewVBox(fieldLabel("Method"), tall(method)),
+			container.NewVBox(fieldLabel("Reference"), tall(ref)),
+			container.NewVBox(fieldLabel("Notes"), tall(notes))),
 		hint("The payment is applied to the oldest unpaid sales first. Overpayment is refused because this version does not keep store credit."),
 	)
 	u.formDialog("Record customer payment", "Record", content, fyne.NewSize(500, 360), func() error {
@@ -569,6 +577,7 @@ func (u *UI) customerPaymentDialog(c domain.Customer, onSaved func()) {
 		onSaved()
 		return nil
 	})
+	u.win.Canvas().Focus(amount)
 }
 
 func (u *UI) customerStatementDialog(c domain.Customer) {

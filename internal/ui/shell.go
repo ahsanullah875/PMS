@@ -8,6 +8,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -60,6 +61,7 @@ func (u *UI) showLogin(notice string) {
 	var login func()
 	loginBtn := widget.NewButton("Log in", func() { login() })
 	loginBtn.Importance = widget.HighImportance
+
 	login = func() {
 		loginBtn.Disable()
 		defer loginBtn.Enable()
@@ -82,18 +84,27 @@ func (u *UI) showLogin(notice string) {
 	if name == "" {
 		name = "Pharmacy POS"
 	}
-	cardTitle := widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	cardTitle.SizeName = theme.SizeNameHeadingText
+	leftBg := canvas.NewRectangle(SidebarColor())
+	titleL := widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	titleL.SizeName = SizeNameLargeFigure
+	titleL.Importance = widget.MediumImportance
+	titleL.Wrapping = fyne.TextWrapWord
+	tag := widget.NewLabel("Sales, stock and accounts in one place")
+	tag.Wrapping = fyne.TextWrapWord
+	tag.Importance = widget.MediumImportance
+	leftContent := container.NewVBox(layout.NewSpacer(), container.NewVBox(titleL, tag), layout.NewSpacer())
+	left := container.NewThemeOverride(container.NewStack(leftBg, container.NewPadded(leftContent)), newSidebarTheme())
+
 	form := container.NewVBox(
-		fixedWidth(380),
-		cardTitle,
-		fieldLabel("Username"), username,
-		fieldLabel("Password"), password,
-		loginBtn,
+		fieldLabel("Username"), tall(username),
+		fieldLabel("Password"), tall(password),
+		tall(loginBtn),
 		status,
 	)
-	card := surfaceCard(form)
-	u.win.SetContent(container.NewStack(canvas.NewRectangle(BgPage()), container.NewCenter(card)))
+	formCard := surfaceCard(container.NewVBox(fixedWidth(360), form))
+	right := container.NewCenter(formCard)
+	split := container.New(weightedLayout{weights: []float32{2, 3}}, left, right)
+	u.win.SetContent(container.NewStack(canvas.NewRectangle(BgPage()), split))
 	u.win.Canvas().Focus(username)
 }
 
@@ -261,6 +272,34 @@ func (u *UI) showMain() {
 	var navBox []fyne.CanvasObject
 	first := ""
 	lastGroup := ""
+
+	// Pharmacy name at the top of the sidebar.
+	name := u.settings.PharmacyName
+	if name == "" {
+		name = "Pharmacy POS"
+	}
+	sideName := widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	sideName.Importance = widget.MediumImportance
+	sideName.SizeName = theme.SizeNameText
+	sideName.Wrapping = fyne.TextWrapWord
+	navBox = append(navBox, container.NewGridWrap(fyne.NewSize(sidebarWidth-spaceL, 48), sideName))
+	if u.demo {
+		badgeText := widget.NewLabel("Demo data")
+		badgeText.SizeName = theme.SizeNameCaptionText
+		badgeText.TextStyle = fyne.TextStyle{Bold: true}
+		badgeText.Alignment = fyne.TextAlignCenter
+		badgeBg := canvas.NewRectangle(SidebarActiveColor())
+		badgeBg.CornerRadius = radiusS
+		badge := container.NewStack(badgeBg, container.NewPadded(badgeText))
+		navBox = append(navBox, container.NewGridWrap(fyne.NewSize(sidebarWidth-spaceL, 28), badge))
+	}
+	// New sale button.
+	if u.user.Role.Can(domain.PermSalesCreate) {
+		newSale := widget.NewButton("New sale  Ctrl+N", u.newSale)
+		newSale.Importance = widget.HighImportance
+		navBox = append(navBox, container.NewThemeOverride(tall(newSale), newNewSaleTheme()))
+	}
+
 	for _, it := range u.navItems() {
 		it := it
 		// Menus are only a convenience; the services enforce permissions too.
@@ -296,39 +335,16 @@ func (u *UI) showMain() {
 	}
 	sidebar := container.NewVScroll(container.New(sidebarLayout{}, navBox...))
 	sidebar.SetMinSize(fyne.NewSize(sidebarWidth, 0))
-	sidebarBg := canvas.NewRectangle(SurfaceColor())
+	sidebarBg := canvas.NewRectangle(SidebarColor())
 	topPad := canvas.NewRectangle(color.Transparent)
 	topPad.SetMinSize(fyne.NewSize(1, spaceS))
 	bottomPad := canvas.NewRectangle(color.Transparent)
 	bottomPad.SetMinSize(fyne.NewSize(1, spaceS))
-	sidebarArea := container.NewStack(sidebarBg, container.NewBorder(topPad, bottomPad, nil, nil, sidebar))
+	sidebarArea := container.NewThemeOverride(container.NewStack(sidebarBg, container.NewBorder(topPad, bottomPad, nil, nil, sidebar)), newSidebarTheme())
 
-	name := u.settings.PharmacyName
-	if name == "" {
-		name = "Pharmacy POS"
-	}
-	header := []fyne.CanvasObject{widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})}
-	if _, ok := u.navBtns["pos"]; ok {
-		newSale := widget.NewButtonWithIcon("New sale (Ctrl+N)", theme.ContentAddIcon(), u.newSale)
-		newSale.Importance = widget.HighImportance
-		header = append(header, newSale)
-	}
-	userBtn := widget.NewButtonWithIcon(u.user.FullName+" ("+string(u.user.Role)+")", theme.MenuDropDownIcon(), nil)
-	userBtn.IconPlacement = widget.ButtonIconTrailingText
-	userBtn.OnTapped = func() {
-		menu := fyne.NewMenu("",
-			fyne.NewMenuItem("Change password", u.changePasswordDialog),
-			fyne.NewMenuItem("Log out", u.logout),
-		)
-		widget.ShowPopUpMenuAtRelativePosition(menu, u.win.Canvas(), fyne.NewPos(0, userBtn.MinSize().Height), userBtn)
-	}
-	header = append(header, spacer(), userBtn)
-	topBg := canvas.NewRectangle(SurfaceColor())
-	top := container.NewStack(topBg, container.NewPadded(container.NewHBox(header...)))
 	pageBg := canvas.NewRectangle(BgPage())
-	left := container.NewHBox(sidebarArea, widget.NewSeparator())
-	shell := container.NewStack(pageBg, container.NewBorder(container.NewVBox(top, widget.NewSeparator()), nil,
-		left, nil, u.content))
+	left := sidebarArea
+	shell := container.NewStack(pageBg, container.NewBorder(nil, nil, left, nil, u.content))
 	u.win.SetContent(shell)
 
 	// Keyboard shortcuts for fast cashier work.
@@ -401,7 +417,7 @@ func (u *UI) navigate(key string) {
 		for k := range u.navBtns {
 			if bg, ok := u.navBg[k]; ok {
 				if k == key {
-					bg.FillColor = PrimaryTint()
+					bg.FillColor = SidebarActiveColor()
 				} else {
 					bg.FillColor = color.Transparent
 				}
@@ -409,14 +425,20 @@ func (u *UI) navigate(key string) {
 			}
 			if bar, ok := u.navBar[k]; ok {
 				if k == key {
-					bar.FillColor = PrimaryColor()
+					bar.FillColor = SidebarTextColor()
 				} else {
 					bar.FillColor = color.Transparent
 				}
 				bar.Refresh()
 			}
 		}
-		u.content.Objects = []fyne.CanvasObject{container.NewPadded(it.build())}
+		page := it.build()
+		if key == "dashboard" {
+			page = container.New(layout.NewCustomPaddedLayout(spaceXL, spaceXL, spaceXL, spaceXL), page)
+		} else {
+			page = container.NewPadded(page)
+		}
+		u.content.Objects = []fyne.CanvasObject{page}
 		u.content.Refresh()
 		if key == "pos" && u.posSearch != nil {
 			// Focus only once the search box is part of the window content;

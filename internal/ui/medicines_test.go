@@ -331,6 +331,13 @@ func TestMedicinesActionsDoubleClickAndKeys(t *testing.T) {
 		t.Fatalf("active row archive label = %q, want Archive", archive.Text)
 	}
 
+	test.Tap(archive)
+	confirmation := g.ui.win.Canvas().Overlays().Top()
+	if confirmation == nil || buttonWithText(confirmation, "Archive medicine") == nil {
+		t.Fatal("archive confirmation should name the action")
+	}
+	test.Tap(buttonWithText(confirmation, "Cancel"))
+
 	// Enter opens Edit.
 	ws.table.TypedKey(&fyne.KeyEvent{Name: fyne.KeyEnter})
 	top := g.ui.win.Canvas().Overlays().Top()
@@ -386,11 +393,11 @@ func TestMedicinesStockHighlighting(t *testing.T) {
 	if got := ws.table.rows[normalRow][medColStatus]; got != "Active" {
 		t.Errorf("normal status = %q, want Active", got)
 	}
-	if got := ws.table.rows[lowRow][medColStatus]; got != "Low" {
-		t.Errorf("low status = %q, want Low", got)
+	if got := ws.table.rows[lowRow][medColStatus]; got != "Low stock" {
+		t.Errorf("low status = %q, want Low stock", got)
 	}
-	if got := ws.table.rows[outRow][medColStatus]; got != "Out" {
-		t.Errorf("out status = %q, want Out", got)
+	if got := ws.table.rows[outRow][medColStatus]; got != "Out of stock" {
+		t.Errorf("out status = %q, want Out of stock", got)
 	}
 
 	lowStatus := styledCellAt(customersWidgets{cells: ws.cells}, lowRow, medColStatus)
@@ -417,6 +424,30 @@ func TestMedicinesStockHighlighting(t *testing.T) {
 	}
 	if extra.style.bold || extra.style.importance != widget.MediumImportance {
 		t.Errorf("normal row should not be highlighted: %+v", extra.style)
+	}
+	activeStatus := styledCellAt(customersWidgets{cells: ws.cells}, normalRow, medColStatus)
+	if activeStatus == nil || activeStatus.style.text != "Active" ||
+		activeStatus.style.importance != widget.SuccessImportance || activeStatus.style.badge != theme.ColorNameSuccess {
+		t.Errorf("active status should be a labelled success chip: %+v", activeStatus)
+	}
+}
+
+func TestMedicineStatusesUseWords(t *testing.T) {
+	for _, tc := range []struct {
+		active bool
+		level  stockLevel
+		want   string
+	}{
+		{true, stockOK, "Active"},
+		{true, stockLow, "Low stock"},
+		{true, stockOut, "Out of stock"},
+		{false, stockOK, "Archived"},
+		{false, stockLow, "Archived"},
+		{false, stockOut, "Archived"},
+	} {
+		if got := medicineStatus(tc.active, tc.level); got != tc.want {
+			t.Errorf("medicineStatus(%t, %d) = %q, want %q", tc.active, tc.level, got, tc.want)
+		}
 	}
 }
 

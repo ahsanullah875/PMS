@@ -17,6 +17,31 @@ ui  ──►  application  ──►  domain
 
 Entry point: `cmd/pharmacy-pos/main.go` (data folder, logging, pending restore, database, services, window).
 
+## Flutter migration bridge (in progress)
+
+`internal/host` now owns the shared desktop-process lifecycle: data-folder
+resolution, a cross-process lock at `.pharmacy-pos.lock`, pending restore before
+SQLite opens, application service construction, automatic backups, checkpoint,
+and shutdown. Both the existing Fyne command and the new
+`cmd/pharmacy-pos-api` sidecar use this host so they cannot open the same data
+folder concurrently. The operating-system lock is released on normal shutdown
+and does not depend on deleting a stale PID file after a crash.
+
+The sidecar binds to an ephemeral IPv4 loopback address only. Flutter supplies a
+fresh 256-bit IPC secret over stdin; the HTTP API checks it in
+`X-Pharmacy-IPC`. The user's existing application session is a separate bearer
+token, and service-level authorization remains in `internal/application`.
+Requests currently use a versioned JSON-RPC endpoint for setup, login, current
+user, settings, and Dashboard. `money.Money` is exposed in explicitly named
+integer-paisa fields; user responses intentionally omit password hashes. The
+API surface will be extended as Flutter screens are migrated. No schema or
+database access has been added to the UI or transport packages.
+
+Restore continues to use the existing safe sequence: the application service
+verifies and schedules the restore, then the Flutter host requests sidecar
+shutdown. The next shared-host startup applies the restore before opening
+SQLite.
+
 **Deviations from the suggested folder layout** (kept deliberately simple for a beginner):
 the domain is one package instead of one per concept (avoids circular imports and tiny packages);
 migrations live in `internal/infrastructure/database/migrations/` because Go's `embed` can only embed files below the package folder;
@@ -116,6 +141,9 @@ Examples of the relationship types used:
 
 ```
 cmd/pharmacy-pos            main.go
+cmd/pharmacy-pos-api        main.go (loopback JSON sidecar)
+internal/host               shared lifecycle, data-folder lock
+internal/transport/httpapi  IPC-authenticated JSON API
 internal/money              Money type, parsing, formatting, overflow-safe arithmetic
 internal/domain             Medicine, Batch (+FEFO), Supplier, Purchase, Sale/Return/refund math, User/permissions, Settings, report row types
 internal/application        app.go (sessions, authorize, audit) · auth.go · catalog.go · inventory.go · purchases.go · purchase_returns.go

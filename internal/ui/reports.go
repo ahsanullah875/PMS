@@ -164,6 +164,18 @@ func (u *UI) reportsScreen() fyne.CanvasObject {
 			}
 		}
 		table.SetColumnAlignments(aligns)
+		// Shrink wide columns so the whole report fits; extra width is shared
+		// in proportion to the content-sized width of each column.
+		minW := make([]float32, len(widths))
+		weights := make([]float32, len(widths))
+		for i, w := range widths {
+			minW[i] = w * 0.6
+			if minW[i] < 50 {
+				minW[i] = 50
+			}
+			weights[i] = w
+		}
+		table.SetFlexibleColumns(minW, weights)
 		table.SetRows(tb.Rows)
 		note.SetText(def.note)
 		if len(tb.Rows) == 0 {
@@ -210,5 +222,5 @@ func (u *UI) reportsScreen() fyne.CanvasObject {
 	filters := container.NewHBox(widget.NewLabel("Report"), container.NewGridWrap(fyne.NewSize(260, 36), kind),
 		widget.NewLabel("From"), container.NewGridWrap(fyne.NewSize(150, 36), from),
 		widget.NewLabel("To"), container.NewGridWrap(fyne.NewSize(150, 36), to), export)
-	return container.NewBorder(container.NewVBox(pageHeader("Reports", runBtn), filters, note), nil, nil, nil, table)
+	return container.NewBorder(container.NewVBox(u.pageHeader("Reports", runBtn), filters, note), nil, nil, nil, table)
 }

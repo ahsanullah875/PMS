@@ -3,9 +3,11 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"pharmacy-pos/internal/domain"
@@ -13,6 +15,37 @@ import (
 )
 
 // ---- inventory -------------------------------------------------------------
+
+func inventoryBatchStatus(b domain.Batch, today time.Time) string {
+	if b.Status == domain.BatchAvailable && b.IsExpired(today) {
+		return "Expired"
+	}
+	switch b.Status {
+	case domain.BatchAvailable:
+		return "Available"
+	case domain.BatchQuarantine:
+		return "Quarantined"
+	case domain.BatchRecalled:
+		return "Recalled"
+	default:
+		return string(b.Status)
+	}
+}
+
+func inventoryBatchAlert(b domain.Batch, today time.Time, nearExpiryDays int) (string, widget.Importance) {
+	switch {
+	case b.Status == domain.BatchRecalled:
+		return "Recalled: not sellable", widget.DangerImportance
+	case b.Status == domain.BatchQuarantine:
+		return "Quarantined: inspect", widget.WarningImportance
+	case b.IsExpired(today):
+		return "Expired: not sellable", widget.DangerImportance
+	case b.NearExpiry(today, nearExpiryDays):
+		return "Expires soon", widget.WarningImportance
+	default:
+		return "", widget.MediumImportance
+	}
+}
 
 func (u *UI) inventoryScreen() fyne.CanvasObject {
 	canManage := u.user.Role.Can(domain.PermInventoryManage)
@@ -25,14 +58,46 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 		filter.SetSelectedIndex(u.inventoryInitialFilter)
 	}
 	u.inventoryInitialFilter = 0
-	table := newDataTable([]string{"Medicine", "Batch", "Expiry", "Days left", "Qty", "Status", "Cost", "Price", "Alert"},
-		[]float32{230, 110, 100, 80, 70, 100, 90, 90, 160})
+	invWidths := []float32{125, 75, 92, 70, 42, 132, 66, 72, 150}
+	table := newDataTable([]string{"Medicine", "Batch", "Expiry", "Days left", "Qty", "Status", "Cost", "Price", "Alert"}, invWidths)
 	aligns := make([]fyne.TextAlign, 9)
 	for _, c := range []int{3, 4, 6, 7} {
 		aligns[c] = fyne.TextAlignTrailing
 	}
 	table.SetColumnAlignments(aligns)
+	table.SetFlexibleColumns(invWidths, []float32{3, 1, 0, 0, 0, 0, 0, 0, 1.5})
 	var batches []domain.Batch
+	table.styleCell = func(row, col int, text string) cellStyle {
+		st := cellStyle{text: text}
+		if row < 0 || row >= len(batches) {
+			return st
+		}
+		b := batches[row]
+		switch col {
+		case 5:
+			switch {
+			case b.Status == domain.BatchRecalled:
+				st.importance, st.badge = widget.DangerImportance, theme.ColorNameError
+			case b.Status == domain.BatchQuarantine:
+				st.importance, st.badge = widget.WarningImportance, theme.ColorNameWarning
+			case b.Status == domain.BatchAvailable && b.IsExpired(u.app.Today()):
+				st.importance, st.badge = widget.DangerImportance, theme.ColorNameError
+			case b.Status == domain.BatchAvailable:
+				st.importance, st.badge = widget.SuccessImportance, theme.ColorNameSuccess
+			}
+			st.bold = true
+		case 8:
+			_, importance := inventoryBatchAlert(b, u.app.Today(), u.settings.NearExpiryDays)
+			switch importance {
+			case widget.DangerImportance:
+				st.importance, st.badge = importance, theme.ColorNameError
+			case widget.WarningImportance:
+				st.importance, st.badge = importance, theme.ColorNameWarning
+			}
+			st.bold = st.badge != ""
+		}
+		return st
+	}
 
 	stateMsg := widget.NewLabel("Loading stock...")
 	stateMsg.Alignment = fyne.TextAlignCenter
@@ -70,6 +135,21 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 	}
 	clearBtn := widget.NewButton("Clear filters", func() { clearFilters() })
 
+	var adjustBtn, releaseBtn, recallBtn, priceBtn, historyBtn *widget.Button
+	updateActions := func() {
+		selected := table.selected >= 0 && table.selected < len(batches)
+		for _, button := range []*widget.Button{adjustBtn, releaseBtn, recallBtn, priceBtn, historyBtn} {
+			if button == nil {
+				continue
+			}
+			if selected {
+				button.Enable()
+			} else {
+				button.Disable()
+			}
+		}
+	}
+
 	reload := func() {
 		f := repository.BatchFilter{Search: search.Text}
 		switch filter.SelectedIndex() {
@@ -88,31 +168,24 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 			return
 		}
 		batches = list
+		table.SetRows(nil)
 		now := u.app.Today()
 		var rows [][]string
 		for _, b := range list {
-			alert := ""
 			days := int(b.ExpiryDate.Sub(now).Hours() / 24)
-			switch {
-			case b.Status == domain.BatchRecalled:
-				alert = "RECALLED: not sellable"
-			case b.Status == domain.BatchQuarantine:
-				alert = "Quarantined: inspect"
-			case b.IsExpired(now):
-				alert = "EXPIRED: not sellable"
-			case b.NearExpiry(now, u.settings.NearExpiryDays):
-				alert = "Expires soon"
-			}
+			alert, _ := inventoryBatchAlert(b, now, u.settings.NearExpiryDays)
 			rows = append(rows, []string{b.MedicineName, b.BatchNo, b.ExpiryDate.Format(domain.DateLayout), fmt.Sprintf("%d", days),
-				fmt.Sprintf("%d", b.Quantity), string(b.Status), b.UnitCost.String(), b.UnitPrice.String(), alert})
+				fmt.Sprintf("%d", b.Quantity), inventoryBatchStatus(b, now), u.fmtMoney(b.UnitCost), u.fmtMoney(b.UnitPrice), alert})
 		}
 		table.SetRows(rows)
+		updateActions()
 		if len(rows) == 0 {
-			setState("No stock matches these filters", "Change the search or filter, or receive a purchase.", clearBtn)
+			setState("No stock matches these filters", "Change the search or filter, or receive a purchase.", tall(clearBtn))
 		} else {
 			hideState()
 		}
 	}
+	table.onSelect = func(int) { updateActions() }
 	search.OnChanged = func(string) { reload() }
 	filter.OnChanged = func(string) { reload() }
 
@@ -126,12 +199,12 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 
 	bar := container.NewHBox()
 	if canManage {
-		adjust := widget.NewButton("Adjust stock", func() {
+		adjustBtn = widget.NewButton("Adjust stock", func() {
 			if b, ok := selected(); ok {
 				u.adjustDialog(b, reload)
 			}
 		})
-		release := widget.NewButton("Release quarantine", func() {
+		releaseBtn = widget.NewButton("Release quarantine", func() {
 			b, ok := selected()
 			if !ok {
 				return
@@ -139,8 +212,10 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 			note := widget.NewMultiLineEntry()
 			note.SetPlaceHolder("e.g. packaging intact, stored correctly")
 			u.formDialog("Release quarantined stock", "Release for sale",
-				container.NewVBox(widget.NewLabel(fmt.Sprintf("%s, batch %s, %d units", b.MedicineName, b.BatchNo, b.Quantity)),
-					hint("Only release returned stock after it has been inspected and found safe to sell again."), widget.NewLabel("Inspection result:"), note),
+				container.New(verticalGapLayout{gap: spaceS},
+					widget.NewLabel(fmt.Sprintf("%s, batch %s, %d units", b.MedicineName, b.BatchNo, b.Quantity)),
+					hint("Only release returned stock after it has been inspected and found safe to sell again."),
+					container.NewVBox(fieldLabel("Inspection result"), note)),
 				fyne.NewSize(460, 300), func() error {
 					if err := u.app.ApproveRestock(u.ctx(), u.token, b.ID, note.Text); err != nil {
 						return err
@@ -148,16 +223,19 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 					reload()
 					return nil
 				})
+			u.win.Canvas().Focus(note)
 		})
-		recall := widget.NewButton("Recall batch", func() {
+		recallBtn = widget.NewButton("Recall batch", func() {
 			b, ok := selected()
 			if !ok {
 				return
 			}
 			reason := widget.NewMultiLineEntry()
 			u.formDialog("Recall batch", "Recall",
-				container.NewVBox(widget.NewLabel(fmt.Sprintf("%s, batch %s", b.MedicineName, b.BatchNo)),
-					hint("A recalled batch can never be sold."), widget.NewLabel("Reason:"), reason),
+				container.New(verticalGapLayout{gap: spaceS},
+					widget.NewLabel(fmt.Sprintf("%s, batch %s", b.MedicineName, b.BatchNo)),
+					hint("A recalled batch can never be sold."),
+					container.NewVBox(fieldLabel("Reason"), reason)),
 				fyne.NewSize(460, 280), func() error {
 					if err := u.app.RecallBatch(u.ctx(), u.token, b.ID, reason.Text); err != nil {
 						return err
@@ -165,8 +243,9 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 					reload()
 					return nil
 				})
+			u.win.Canvas().Focus(reason)
 		})
-		price := widget.NewButton("Change price", func() {
+		priceBtn = widget.NewButton("Change price", func() {
 			b, ok := selected()
 			if !ok {
 				return
@@ -174,7 +253,7 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 			p := widget.NewEntry()
 			p.SetText(b.UnitPrice.String())
 			u.formDialog("Change selling price", "Save",
-				widget.NewForm(widget.NewFormItem(fmt.Sprintf("Price per %s", "unit"), p)), fyne.NewSize(380, 180), func() error {
+				container.NewVBox(fieldLabel("Price per unit"), tall(p)), fyne.NewSize(380, 180), func() error {
 					m, err := parseMoneyField("price", p.Text)
 					if err != nil {
 						return err
@@ -185,10 +264,11 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 					reload()
 					return nil
 				})
+			u.win.Canvas().Focus(p)
 		})
-		bar.Objects = []fyne.CanvasObject{adjust, release, recall, price}
+		bar.Objects = []fyne.CanvasObject{tall(adjustBtn), tall(releaseBtn), tall(recallBtn), tall(priceBtn)}
 	}
-	history := widget.NewButton("Stock movements for batch", func() {
+	historyBtn = widget.NewButton("Stock movements for batch", func() {
 		b, ok := selected()
 		if !ok {
 			return
@@ -207,10 +287,17 @@ func (u *UI) inventoryScreen() fyne.CanvasObject {
 		t.SetRows(rows)
 		showTable(u, fmt.Sprintf("Movements: %s, batch %s", b.MedicineName, b.BatchNo), t, fyne.NewSize(900, 420))
 	})
-	bar.Add(history)
+	bar.Add(tall(historyBtn))
+	updateActions()
 	reload()
-	top := container.NewVBox(pageHeader("Inventory"), container.NewBorder(nil, nil, nil, filter, search), bar,
-		hint("Sales always use the batch that expires first (FEFO). Expired, recalled and quarantined stock is never sold."))
+	filterPanel := surfaceCardWithPadding(container.New(verticalGapLayout{gap: spaceS},
+		container.NewBorder(nil, nil, nil,
+			container.NewVBox(fieldLabel("Filter"), container.NewGridWrap(fyne.NewSize(340, 44), tall(filter))),
+			container.NewVBox(fieldLabel("Search stock"), tall(search))),
+		bar,
+		hint("Sales always use the batch that expires first (FEFO). Expired, recalled and quarantined stock is never sold."),
+	), spaceL)
+	top := container.New(verticalGapLayout{gap: spaceM}, u.pageHeader("Inventory"), filterPanel)
 	return container.NewBorder(top, nil, nil, nil, container.NewStack(table, stateBox))
 }
 
@@ -226,7 +313,9 @@ func (u *UI) adjustDialog(b domain.Batch, onDone func()) {
 	reason.SetPlaceHolder("e.g. damaged, expired and discarded, count correction")
 	u.formDialog("Adjust stock", "Apply adjustment", container.NewVBox(
 		widget.NewLabel(fmt.Sprintf("%s, batch %s (currently %d)", b.MedicineName, b.BatchNo, b.Quantity)),
-		widget.NewForm(widget.NewFormItem("Change (+/-)", delta), widget.NewFormItem("Reason *", reason)),
+		container.New(verticalGapLayout{gap: spaceS},
+			container.NewVBox(fieldLabel("Change (+/-)"), tall(delta)),
+			container.NewVBox(fieldLabel("Reason *"), reason)),
 		hint("Stock can never go below zero. Every adjustment is recorded with your name."),
 	), fyne.NewSize(480, 340), func() error {
 		n, err := parseQty(strings.TrimPrefix(delta.Text, "+"))
@@ -239,6 +328,7 @@ func (u *UI) adjustDialog(b domain.Batch, onDone func()) {
 		onDone()
 		return nil
 	})
+	u.win.Canvas().Focus(delta)
 }
 
 // ---- suppliers -------------------------------------------------------------
@@ -247,8 +337,24 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 	search := widget.NewEntry()
 	search.SetPlaceHolder("Search suppliers...")
 	showArchived := widget.NewCheck("Show archived", nil)
-	table := newDataTable([]string{"Name", "Contact person", "Phone", "Email", "Address", "Status"}, []float32{220, 150, 130, 180, 260, 90})
+	const colStatus = 5
+	supWidths := []float32{150, 110, 100, 140, 170, 70}
+	table := newDataTable([]string{"Name", "Contact person", "Phone", "Email", "Address", "Status"}, supWidths)
+	table.SetFlexibleColumns(supWidths, []float32{3, 1.5, 1, 2, 2.5, 0})
 	var sups []domain.Supplier
+	table.styleCell = func(row, col int, text string) cellStyle {
+		st := cellStyle{text: text}
+		if col != colStatus || row < 0 || row >= len(sups) {
+			return st
+		}
+		st.bold = true
+		if sups[row].Active {
+			st.importance, st.badge = widget.SuccessImportance, theme.ColorNameSuccess
+		} else {
+			st.importance, st.badge = widget.WarningImportance, theme.ColorNameWarning
+		}
+		return st
+	}
 
 	stateMsg := widget.NewLabel("Loading suppliers...")
 	stateMsg.Alignment = fyne.TextAlignCenter
@@ -258,7 +364,7 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 	stateDetail.Alignment = fyne.TextAlignCenter
 	stateDetail.Wrapping = fyne.TextWrapWord
 	stateActions := container.NewHBox()
-	stateContent := container.NewVBox(stateMsg, stateDetail, container.NewCenter(stateActions))
+	stateContent := container.New(verticalGapLayout{gap: spaceS}, stateMsg, stateDetail, container.NewCenter(stateActions))
 	stateBox := container.NewCenter(container.NewGridWrap(fyne.NewSize(460, 140), stateContent))
 	setState := func(msg, detail string, actions ...fyne.CanvasObject) {
 		stateMsg.SetText(msg)
@@ -284,9 +390,48 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 	})
 
 	var reload func()
-	add := widget.NewButton("Add supplier", func() { u.supplierForm(domain.Supplier{}, reload) })
-	add.Importance = widget.HighImportance
-	emptyAddBtn := add
+	addSupplier := func() *widget.Button {
+		button := widget.NewButtonWithIcon("Add supplier", theme.ContentAddIcon(), func() {
+			u.supplierForm(domain.Supplier{}, reload)
+		})
+		button.Importance = widget.HighImportance
+		return button
+	}
+	add := addSupplier()
+	emptyAddBtn := addSupplier()
+
+	var editBtn, archiveBtn, historyBtn *widget.Button
+	updateActions := func() {
+		selected := table.selected >= 0 && table.selected < len(sups)
+		if editBtn != nil {
+			if selected {
+				editBtn.Enable()
+			} else {
+				editBtn.Disable()
+			}
+		}
+		if historyBtn != nil {
+			if selected {
+				historyBtn.Enable()
+			} else {
+				historyBtn.Disable()
+			}
+		}
+		if archiveBtn != nil {
+			label := "Archive"
+			if selected && !sups[table.selected].Active {
+				label = "Restore"
+			}
+			if archiveBtn.Text != label {
+				archiveBtn.SetText(label)
+			}
+			if selected {
+				archiveBtn.Enable()
+			} else {
+				archiveBtn.Disable()
+			}
+		}
+	}
 
 	reload = func() {
 		list, err := u.app.ListSuppliers(u.ctx(), u.token, search.Text, showArchived.Checked)
@@ -295,6 +440,7 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 			return
 		}
 		sups = list
+		table.SetRows(nil)
 		var rows [][]string
 		for _, s := range list {
 			st := "Active"
@@ -304,11 +450,12 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 			rows = append(rows, []string{s.Name, s.ContactPerson, s.Phone, s.Email, s.Address, st})
 		}
 		table.SetRows(rows)
+		updateActions()
 		if len(rows) == 0 {
 			if strings.TrimSpace(search.Text) != "" {
-				setState("No suppliers match your search", fmt.Sprintf("No supplier matches %q.", strings.TrimSpace(search.Text)), clearBtn)
+				setState("No suppliers match your search", fmt.Sprintf("No supplier matches %q.", strings.TrimSpace(search.Text)), tall(clearBtn))
 			} else {
-				setState("No suppliers yet", "Add a supplier to start recording purchases.", emptyAddBtn)
+				setState("No suppliers yet", "Add a supplier to start recording purchases.", tall(emptyAddBtn))
 			}
 		} else {
 			hideState()
@@ -316,6 +463,7 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 	}
 	search.OnChanged = func(string) { reload() }
 	showArchived.OnChanged = func(bool) { reload() }
+	table.onSelect = func(int) { updateActions() }
 	sel := func() (domain.Supplier, bool) {
 		if table.selected < 0 || table.selected >= len(sups) {
 			u.info("Select a supplier", "Click a row in the table first.")
@@ -323,12 +471,12 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 		}
 		return sups[table.selected], true
 	}
-	edit := widget.NewButton("Edit", func() {
+	editBtn = widget.NewButton("Edit", func() {
 		if s, ok := sel(); ok {
 			u.supplierForm(s, reload)
 		}
 	})
-	archive := widget.NewButton("Archive / Restore", func() {
+	archiveBtn = widget.NewButton("Archive", func() {
 		s, ok := sel()
 		if !ok {
 			return
@@ -347,12 +495,12 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 			reload()
 		}
 		if s.Active {
-			u.confirm("Archive supplier", fmt.Sprintf("Archive %q? Their purchase history is kept.", s.Name), do)
+			u.confirmAction("Archive supplier", fmt.Sprintf("Archive %q? Their purchase history is kept.", s.Name), "Archive supplier", do)
 		} else {
 			do()
 		}
 	})
-	history := widget.NewButton("Purchase history", func() {
+	historyBtn = widget.NewButton("Purchase history", func() {
 		s, ok := sel()
 		if !ok {
 			return
@@ -372,7 +520,17 @@ func (u *UI) suppliersScreen() fyne.CanvasObject {
 		showTable(u, "Purchases from "+s.Name, t, fyne.NewSize(860, 420))
 	})
 	reload()
-	top := container.NewVBox(pageHeader("Suppliers", add), container.NewBorder(nil, nil, nil, showArchived, search), container.NewHBox(edit, archive, history))
+	updateActions()
+	filterPanel := surfaceCardWithPadding(container.New(verticalGapLayout{gap: spaceS},
+		container.NewBorder(nil, nil, nil,
+			container.NewGridWrap(fyne.NewSize(145, 44), container.NewCenter(showArchived)),
+			container.NewVBox(fieldLabel("Search suppliers"), tall(search))),
+		container.NewHBox(tall(editBtn), tall(archiveBtn), tall(historyBtn)),
+	), spaceL)
+	top := container.New(verticalGapLayout{gap: spaceM},
+		u.pageHeader("Suppliers", tall(add)),
+		filterPanel,
+	)
 	return container.NewBorder(top, nil, nil, nil, container.NewStack(table, stateBox))
 }
 
@@ -390,10 +548,15 @@ func (u *UI) supplierForm(s domain.Supplier, onSaved func()) {
 	if editing {
 		heading = "Edit supplier"
 	}
-	u.formDialog(heading, "Save", widget.NewForm(
-		widget.NewFormItem("Name *", name), widget.NewFormItem("Contact person", contact), widget.NewFormItem("Phone", phone),
-		widget.NewFormItem("Email", email), widget.NewFormItem("Address", address), widget.NewFormItem("Notes", notes),
-	), fyne.NewSize(520, 440), func() error {
+	content := container.NewVScroll(container.New(verticalGapLayout{gap: spaceM},
+		container.NewVBox(fieldLabel("Name *"), tall(name)),
+		container.NewVBox(fieldLabel("Contact person"), tall(contact)),
+		container.NewVBox(fieldLabel("Phone"), tall(phone)),
+		container.NewVBox(fieldLabel("Email"), tall(email)),
+		container.NewVBox(fieldLabel("Address"), tall(address)),
+		container.NewVBox(fieldLabel("Notes"), notes),
+	))
+	u.formDialog(heading, "Save", content, fyne.NewSize(520, 440), func() error {
 		s.Name, s.ContactPerson, s.Phone, s.Email, s.Address, s.Notes = name.Text, contact.Text, phone.Text, email.Text, address.Text, notes.Text
 		var err error
 		if editing {
@@ -407,6 +570,7 @@ func (u *UI) supplierForm(s domain.Supplier, onSaved func()) {
 		onSaved()
 		return nil
 	})
+	u.win.Canvas().Focus(name)
 }
 
 func repositoryBatchFilter(medicineID int64) repository.BatchFilter {

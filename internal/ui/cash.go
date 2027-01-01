@@ -38,7 +38,7 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 	stateDetail.Alignment = fyne.TextAlignCenter
 	stateDetail.Wrapping = fyne.TextWrapWord
 	stateActions := container.NewHBox()
-	stateContent := container.NewVBox(stateMsg, stateDetail, container.NewCenter(stateActions))
+	stateContent := container.New(verticalGapLayout{gap: spaceS}, stateMsg, stateDetail, container.NewCenter(stateActions))
 	stateBox := container.NewCenter(container.NewGridWrap(fyne.NewSize(460, 140), stateContent))
 	setState := func(msg, detail string, actions ...fyne.CanvasObject) {
 		stateMsg.SetText(msg)
@@ -59,6 +59,7 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 	}
 
 	var openBtn, adjustBtn, closeBtn *widget.Button
+	var primaryActions *fyne.Container
 	var load func()
 	load = func() {
 		s, ok, err := u.app.CurrentCashSession(u.ctx(), u.token)
@@ -77,6 +78,10 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 				adjustBtn.Importance = widget.MediumImportance
 				closeBtn.Disable()
 				closeBtn.Importance = widget.MediumImportance
+				if primaryActions != nil {
+					primaryActions.Objects = []fyne.CanvasObject{tall(openBtn)}
+					primaryActions.Refresh()
+				}
 			}
 		} else {
 			status.SetText(fmt.Sprintf("Drawer open since %s by %s. Opening cash %s.",
@@ -96,6 +101,10 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 				adjustBtn.Importance = widget.MediumImportance
 				closeBtn.Enable()
 				closeBtn.Importance = widget.HighImportance
+				if primaryActions != nil {
+					primaryActions.Objects = []fyne.CanvasObject{tall(closeBtn)}
+					primaryActions.Refresh()
+				}
 			}
 		}
 		sessions, err := u.app.ListCashSessions(u.ctx(), u.token)
@@ -105,7 +114,7 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 		}
 		var rows [][]string
 		for _, s := range sessions {
-			closed := "open"
+			closed := "Open"
 			closedBy := "-"
 			if !s.ClosedAt.IsZero() {
 				closed = s.ClosedAt.Local().Format("2006-01-02 15:04")
@@ -118,7 +127,7 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 		table.SetRows(rows)
 		if len(sessions) == 0 {
 			if openBtn != nil {
-				setState("No cash sessions yet", "Open a drawer to start tracking cash.", openBtn)
+				setState("No cash sessions yet", "Use Open drawer to start tracking cash.")
 			}
 		} else {
 			hideState()
@@ -129,9 +138,9 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 		opening := widget.NewEntry()
 		opening.SetPlaceHolder("cash already in the drawer")
 		notes := widget.NewEntry()
-		u.formDialog("Open cash drawer", "Open", widget.NewForm(
-			widget.NewFormItem("Opening cash", opening),
-			widget.NewFormItem("Notes", notes)), fyne.NewSize(440, 220), func() error {
+		u.formDialog("Open cash drawer", "Open drawer", container.New(verticalGapLayout{gap: spaceS},
+			container.NewVBox(fieldLabel("Opening cash"), tall(opening)),
+			container.NewVBox(fieldLabel("Notes"), tall(notes))), fyne.NewSize(440, 240), func() error {
 			amt, err := parseMoneyField("opening cash", orZero(opening.Text))
 			if err != nil {
 				return err
@@ -142,6 +151,7 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 			load()
 			return nil
 		})
+		u.win.Canvas().Focus(opening)
 	})
 	openBtn.Importance = widget.HighImportance
 	adjustBtn = widget.NewButton("Paid in / paid out", func() {
@@ -150,7 +160,9 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 		reason := widget.NewEntry()
 		reason.SetPlaceHolder("why the drawer changed")
 		u.formDialog("Cash adjustment", "Record", container.NewVBox(
-			widget.NewForm(widget.NewFormItem("Amount", amount), widget.NewFormItem("Reason *", reason)),
+			container.New(verticalGapLayout{gap: spaceS},
+				container.NewVBox(fieldLabel("Amount"), tall(amount)),
+				container.NewVBox(fieldLabel("Reason *"), tall(reason))),
 			hint("Use this for small corrections such as changing a note for coins. Every adjustment is in the audit log.")),
 			fyne.NewSize(460, 260), func() error {
 				amt, err := parseSignedMoneyField("amount", amount.Text)
@@ -163,22 +175,25 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 				load()
 				return nil
 			})
+		u.win.Canvas().Focus(amount)
 	})
 	closeBtn = widget.NewButton("Close drawer / cash-up", func() {
 		if !openNow {
 			u.info("No open drawer", "Open a drawer before closing it.")
 			return
 		}
-		expected := domain.CashSummary{}
-		if sum, err := u.app.CashSummaryForSession(u.ctx(), u.token, current.ID); err == nil {
-			expected = sum
+		expected, err := u.app.CashSummaryForSession(u.ctx(), u.token, current.ID)
+		if err != nil {
+			u.fail(err)
+			return
 		}
 		counted := widget.NewEntry()
 		counted.SetPlaceHolder("counted cash in the drawer")
 		notes := widget.NewEntry()
-		u.formDialog("Close cash drawer", "Close drawer", container.NewVBox(
+		u.formDialog("Close cash drawer", "Close drawer", container.New(verticalGapLayout{gap: spaceS},
 			widget.NewLabel(fmt.Sprintf("Expected in drawer: %s", u.fmtMoney(expected.ExpectedCash))),
-			widget.NewForm(widget.NewFormItem("Counted cash *", counted), widget.NewFormItem("Notes", notes)),
+			container.NewVBox(fieldLabel("Counted cash *"), tall(counted)),
+			container.NewVBox(fieldLabel("Notes"), tall(notes)),
 			hint("A difference is stored and shown, not hidden. Investigate large differences before the next shift.")),
 			fyne.NewSize(500, 300), func() error {
 				amt, err := parseMoneyField("counted cash", counted.Text)
@@ -194,12 +209,19 @@ func (u *UI) cashScreen() fyne.CanvasObject {
 					u.fmtMoney(s.ExpectedCash), u.fmtMoney(s.ClosingCash), u.fmtMoney(s.Difference)))
 				return nil
 			})
+		u.win.Canvas().Focus(counted)
 	})
 	refresh := widget.NewButton("Refresh", load)
+	primaryActions = container.NewHBox()
 	load()
-	top := container.NewVBox(title("Cash Drawer"),
-		container.NewHBox(openBtn, adjustBtn, closeBtn, spacer(), refresh),
-		status, summaryL,
-		hint("Expected cash = opening cash + cash sales - cash refunds + customer payments - supplier payments + supplier refunds - cash expenses + adjustments. Cash expenses dated today are linked to the open shift so same-day shifts do not double-count them. Card and wallet payments are not in the drawer."))
+	top := container.New(verticalGapLayout{gap: spaceM},
+		u.pageHeader("Cash Drawer", primaryActions),
+		surfaceCardWithPadding(container.New(verticalGapLayout{gap: spaceS},
+			container.NewHBox(tall(adjustBtn), tall(refresh)),
+			status,
+			summaryL,
+			hint("Expected cash = opening cash + cash sales - cash refunds + customer payments - supplier payments + supplier refunds - cash expenses + adjustments. Cash expenses dated today are linked to the open shift so same-day shifts do not double-count them. Card and wallet payments are not in the drawer."),
+		), spaceL),
+	)
 	return container.NewBorder(top, nil, nil, nil, container.NewStack(table, stateBox))
 }

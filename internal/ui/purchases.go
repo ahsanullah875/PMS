@@ -8,6 +8,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"pharmacy-pos/internal/application"
@@ -16,6 +17,32 @@ import (
 	"pharmacy-pos/internal/money"
 )
 
+func purchaseStatusLabel(status domain.PurchaseStatus) string {
+	switch status {
+	case domain.PurchaseDraft:
+		return "Draft"
+	case domain.PurchaseReceived:
+		return "Received"
+	case domain.PurchaseCancelled:
+		return "Cancelled"
+	default:
+		return string(status)
+	}
+}
+
+func purchasePaymentLabel(status domain.PaymentStatus) string {
+	switch status {
+	case domain.PayPaid:
+		return "Paid"
+	case domain.PayPartial:
+		return "Partially paid"
+	case domain.PayUnpaid:
+		return "Unpaid"
+	default:
+		return string(status)
+	}
+}
+
 func newInfoDialog(u *UI, heading string, content fyne.CanvasObject, size fyne.Size) dialog.Dialog {
 	d := dialog.NewCustom(heading, "Close", content, u.win)
 	d.Resize(size)
@@ -23,9 +50,44 @@ func newInfoDialog(u *UI, heading string, content fyne.CanvasObject, size fyne.S
 }
 
 func (u *UI) purchasesScreen() fyne.CanvasObject {
-	table := newDataTable([]string{"Purchase", "Date", "Supplier", "Invoice", "Status", "Total", "Returned", "Paid", "Balance", "Payment"},
-		[]float32{110, 100, 190, 130, 100, 110, 100, 100, 100, 100})
+	const (
+		colStatus  = 4
+		colPayment = 9
+	)
+	purWidths := []float32{85, 90, 96, 100, 110, 96, 70, 72, 96, 130}
+	table := newDataTable([]string{"Purchase", "Date", "Supplier", "Invoice", "Status", "Total", "Returned", "Paid", "Balance", "Payment"}, purWidths)
+	table.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignLeading})
+	table.SetFlexibleColumns(purWidths, []float32{1, 0, 2.5, 1, 0, 0, 0, 0, 0, 0})
 	var list []domain.Purchase
+	table.styleCell = func(row, col int, text string) cellStyle {
+		st := cellStyle{text: text}
+		if row < 0 || row >= len(list) {
+			return st
+		}
+		switch col {
+		case colStatus:
+			switch list[row].Status {
+			case domain.PurchaseReceived:
+				st.importance, st.badge = widget.SuccessImportance, theme.ColorNameSuccess
+			case domain.PurchaseCancelled:
+				st.importance, st.badge = widget.DangerImportance, theme.ColorNameError
+			}
+		case colPayment:
+			switch list[row].PaymentStatus {
+			case domain.PayPaid:
+				st.importance, st.badge = widget.SuccessImportance, theme.ColorNameSuccess
+			case domain.PayPartial:
+				st.importance, st.badge = widget.WarningImportance, theme.ColorNameWarning
+			case domain.PayUnpaid:
+				st.importance, st.badge = widget.DangerImportance, theme.ColorNameError
+			}
+		}
+		st.bold = st.badge != ""
+		return st
+	}
+	state := emptyState("No purchases yet", "Use New purchase to record a supplier invoice. Receive it after the goods arrive.")
+	state.Hide()
+	var updateActions func()
 	reload := func() {
 		ps, err := u.app.ListPurchases(u.ctx(), u.token, repository.PurchaseFilter{})
 		if err != nil {
@@ -36,10 +98,20 @@ func (u *UI) purchasesScreen() fyne.CanvasObject {
 		var rows [][]string
 		for _, p := range ps {
 			rows = append(rows, []string{p.PurchaseNumber, p.PurchaseDate.Format(domain.DateLayout), p.SupplierName, p.InvoiceNumber,
-				string(p.Status), u.fmtMoney(p.Total), u.fmtMoney(p.ReturnedAmount), u.fmtMoney(p.AmountPaid),
-				u.fmtMoney(p.Balance()), string(p.PaymentStatus)})
+				purchaseStatusLabel(p.Status), u.fmtMoney(p.Total), u.fmtMoney(p.ReturnedAmount), u.fmtMoney(p.AmountPaid),
+				u.fmtMoney(p.Balance()), purchasePaymentLabel(p.PaymentStatus)})
 		}
 		table.SetRows(rows)
+		if len(rows) == 0 {
+			table.Hide()
+			state.Show()
+		} else {
+			table.Show()
+			state.Hide()
+		}
+		if updateActions != nil {
+			updateActions()
+		}
 	}
 	sel := func() (domain.Purchase, bool) {
 		if table.selected < 0 || table.selected >= len(list) {
@@ -55,7 +127,9 @@ func (u *UI) purchasesScreen() fyne.CanvasObject {
 			u.purchaseForm(p.ID, reload)
 		}
 	})
-	receive := widget.NewButton("Receive stock", func() {
+	var openBtn, receiveBtn, payBtn, returnBtn, cancelBtn *widget.Button
+	openBtn = open
+	receiveBtn = widget.NewButton("Receive stock", func() {
 		p, ok := sel()
 		if !ok {
 			return
@@ -64,7 +138,7 @@ func (u *UI) purchasesScreen() fyne.CanvasObject {
 			u.info("Already processed", fmt.Sprintf("%s is %s. Stock is only added when a draft is received, and only once.", p.PurchaseNumber, p.Status))
 			return
 		}
-		u.confirm("Receive stock", fmt.Sprintf("Confirm that the goods on invoice %s from %s have arrived?\n\nThis adds the stock to your inventory and cannot be repeated.", p.InvoiceNumber, p.SupplierName), func() {
+		u.confirmAction("Receive stock", fmt.Sprintf("Confirm that the goods on invoice %s from %s have arrived?\n\nThis adds the stock to your inventory and cannot be repeated.", p.InvoiceNumber, p.SupplierName), "Receive stock", func() {
 			if _, err := u.app.ReceivePurchase(u.ctx(), u.token, p.ID); err != nil {
 				u.fail(err)
 				return
@@ -73,7 +147,7 @@ func (u *UI) purchasesScreen() fyne.CanvasObject {
 			u.info("Stock received", "The stock has been added to your inventory.")
 		})
 	})
-	pay := widget.NewButton("Record supplier payment", func() {
+	payBtn = widget.NewButton("Record supplier payment", func() {
 		p, ok := sel()
 		if !ok {
 			return
@@ -82,10 +156,12 @@ func (u *UI) purchasesScreen() fyne.CanvasObject {
 		method := widget.NewSelect(methodLabels, nil)
 		method.SetSelectedIndex(0)
 		ref := widget.NewEntry()
-		u.formDialog("Supplier payment", "Record", container.NewVBox(
+		u.formDialog("Supplier payment", "Record supplier payment", container.New(verticalGapLayout{gap: spaceS},
 			widget.NewLabel(fmt.Sprintf("%s: total %s, returned %s, paid %s, balance %s",
 				p.PurchaseNumber, u.fmtMoney(p.Total), u.fmtMoney(p.ReturnedAmount), u.fmtMoney(p.AmountPaid), u.fmtMoney(p.Balance()))),
-			widget.NewForm(widget.NewFormItem("Amount paid now", amt), widget.NewFormItem("Method", method), widget.NewFormItem("Reference", ref))),
+			container.NewVBox(fieldLabel("Amount paid now"), tall(amt)),
+			container.NewVBox(fieldLabel("Method"), tall(method)),
+			container.NewVBox(fieldLabel("Reference"), tall(ref))),
 			fyne.NewSize(480, 300), func() error {
 				m, err := parseMoneyField("amount", amt.Text)
 				if err != nil {
@@ -101,36 +177,79 @@ func (u *UI) purchasesScreen() fyne.CanvasObject {
 				reload()
 				return nil
 			})
+		u.win.Canvas().Focus(amt)
 	})
-	returnBtn := widget.NewButton("Return to supplier...", func() {
+	returnBtn = widget.NewButton("Return to supplier...", func() {
 		if p, ok := sel(); ok {
 			u.purchaseReturnDialog(p, reload)
 		}
 	})
 	returnsBtn := widget.NewButton("Supplier returns", u.purchaseReturnsDialog)
-	cancel := widget.NewButton("Cancel purchase", func() {
+	cancelBtn = widget.NewButton("Cancel purchase", func() {
 		p, ok := sel()
 		if !ok {
 			return
 		}
 		reason := widget.NewMultiLineEntry()
-		u.formDialog("Cancel purchase", "Cancel purchase", container.NewVBox(
-			widget.NewLabel(p.PurchaseNumber+" ("+string(p.Status)+")"),
+		u.formDialog("Cancel purchase", "Cancel purchase", container.New(verticalGapLayout{gap: spaceS},
+			widget.NewLabel(p.PurchaseNumber+" ("+purchaseStatusLabel(p.Status)+")"),
 			hint("A received purchase can only be cancelled if none of its stock has been sold or adjusted."),
-			widget.NewLabel("Reason:"), reason), fyne.NewSize(460, 300), func() error {
+			container.NewVBox(fieldLabel("Reason"), reason)), fyne.NewSize(460, 300), func() error {
 			if err := u.app.CancelPurchase(u.ctx(), u.token, p.ID, reason.Text); err != nil {
 				return err
 			}
 			reload()
 			return nil
 		})
+		u.win.Canvas().Focus(reason)
 	})
+	updateActions = func() {
+		has := table.selected >= 0 && table.selected < len(list)
+		var p domain.Purchase
+		if has {
+			p = list[table.selected]
+		}
+		openBtn.Enable()
+		receiveBtn.Disable()
+		payBtn.Disable()
+		returnBtn.Disable()
+		cancelBtn.Disable()
+		if !has {
+			openBtn.Disable()
+			return
+		}
+		if p.Status == domain.PurchaseDraft {
+			receiveBtn.Enable()
+		} else {
+			receiveBtn.Disable()
+		}
+		if p.Status == domain.PurchaseReceived && p.Balance() > 0 {
+			payBtn.Enable()
+		} else {
+			payBtn.Disable()
+		}
+		if p.Status == domain.PurchaseReceived {
+			returnBtn.Enable()
+		} else {
+			returnBtn.Disable()
+		}
+		if p.Status == domain.PurchaseCancelled {
+			cancelBtn.Disable()
+		} else {
+			cancelBtn.Enable()
+		}
+	}
+	table.onSelect = func(int) { updateActions() }
+	// Supplier returns are a global history view and do not depend on row selection.
 	reload()
-	top := container.NewVBox(title("Purchases"),
-		container.NewHBox(newBtn, open, receive, pay),
-		container.NewHBox(returnBtn, returnsBtn, cancel),
-		hint("Saving a purchase only records the invoice. Stock changes when you choose \"Receive stock\". A supplier return sends stock back without deleting the original invoice."))
-	return container.NewBorder(top, nil, nil, nil, table)
+	updateActions()
+	actions := container.NewHBox(tall(openBtn), tall(receiveBtn), tall(payBtn), tall(returnBtn), tall(returnsBtn), tall(cancelBtn))
+	filterPanel := surfaceCardWithPadding(container.New(verticalGapLayout{gap: spaceS},
+		actions,
+		hint("Saving a purchase only records the invoice. Stock changes when you choose \"Receive stock\". A supplier return sends stock back without deleting the original invoice."),
+	), spaceL)
+	top := container.New(verticalGapLayout{gap: spaceM}, u.pageHeader("Purchases", tall(newBtn)), filterPanel)
+	return container.NewBorder(top, nil, nil, nil, container.NewStack(table, state))
 }
 
 // purchaseForm creates or edits a draft purchase. id == 0 means a new one.
@@ -194,6 +313,7 @@ func (u *UI) purchaseForm(id int64, onSaved func()) {
 
 	itemTable := newDataTable([]string{"Medicine", "Batch", "Expiry", "Qty", "Unit cost", "Unit price", "Line total"}, []float32{210, 90, 100, 70, 90, 90, 100})
 	totalLbl := widget.NewLabelWithStyle("", fyne.TextAlignTrailing, fyne.TextStyle{Bold: true})
+	var removeItem *widget.Button
 	refresh := func() {
 		var rows [][]string
 		var sub money.Money
@@ -201,9 +321,12 @@ func (u *UI) purchaseForm(id int64, onSaved func()) {
 			lt, _ := it.UnitCost.Mul(it.Quantity)
 			sub += lt
 			rows = append(rows, []string{it.MedicineName, it.BatchNo, it.ExpiryDate.Format(domain.DateLayout), strconv.FormatInt(it.Quantity, 10),
-				it.UnitCost.String(), it.UnitPrice.String(), lt.String()})
+				u.fmtMoney(it.UnitCost), u.fmtMoney(it.UnitPrice), u.fmtMoney(lt)})
 		}
 		itemTable.SetRows(rows)
+		if removeItem != nil {
+			removeItem.Disable()
+		}
 		totalLbl.SetText("Items subtotal: " + u.fmtMoney(sub) + "  (discount and extra costs are applied when saved)")
 	}
 	refresh()
@@ -212,17 +335,30 @@ func (u *UI) purchaseForm(id int64, onSaved func()) {
 			u.purchaseItemForm(m, func(it domain.PurchaseItem) { items = append(items, it); refresh() })
 		})
 	})
-	removeItem := widget.NewButton("Remove selected item", func() {
+	removeItem = widget.NewButton("Remove selected item", func() {
 		if itemTable.selected >= 0 && itemTable.selected < len(items) {
 			items = append(items[:itemTable.selected], items[itemTable.selected+1:]...)
 			refresh()
 		}
 	})
-	head := widget.NewForm(
-		widget.NewFormItem("Supplier *", supplier), widget.NewFormItem("Invoice number *", invoice), widget.NewFormItem("Purchase date *", dateEntry),
-		widget.NewFormItem("Discount", discount), widget.NewFormItem("Additional costs", extra), widget.NewFormItem("Notes", notes))
+	removeItem.Disable()
+	itemTable.onSelect = func(row int) {
+		if row >= 0 && row < len(items) {
+			removeItem.Enable()
+		} else {
+			removeItem.Disable()
+		}
+	}
+	head := container.New(verticalGapLayout{gap: spaceS},
+		container.NewVBox(fieldLabel("Supplier *"), tall(supplier)),
+		container.NewVBox(fieldLabel("Invoice number *"), tall(invoice)),
+		container.NewVBox(fieldLabel("Purchase date *"), tall(dateEntry)),
+		container.NewVBox(fieldLabel("Discount"), tall(discount)),
+		container.NewVBox(fieldLabel("Additional costs"), tall(extra)),
+		container.NewVBox(fieldLabel("Notes"), tall(notes)),
+	)
 	content := container.NewBorder(head, container.NewVBox(totalLbl), nil, nil,
-		container.NewBorder(container.NewHBox(addItem, removeItem), nil, nil, nil, itemTable))
+		container.NewBorder(container.NewHBox(tall(addItem), tall(removeItem)), nil, nil, nil, itemTable))
 	heading := "New purchase (draft)"
 	if id != 0 {
 		heading = "Edit " + p.PurchaseNumber + " (draft)"
@@ -252,6 +388,7 @@ func (u *UI) purchaseForm(id int64, onSaved func()) {
 		onSaved()
 		return nil
 	})
+	u.win.Canvas().Focus(supplier)
 }
 
 func orZero(s string) string {
@@ -263,14 +400,15 @@ func orZero(s string) string {
 
 func (u *UI) showPurchaseDetails(p domain.Purchase) {
 	t := newDataTable([]string{"Medicine", "Batch", "Expiry", "Qty", "Returned", "Unit cost", "Line total"}, []float32{210, 100, 100, 70, 80, 100, 110})
+	t.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing})
 	var rows [][]string
 	for _, it := range p.Items {
 		rows = append(rows, []string{it.MedicineName, it.BatchNo, it.ExpiryDate.Format(domain.DateLayout), strconv.FormatInt(it.Quantity, 10),
-			strconv.FormatInt(it.ReturnedQuantity, 10), it.UnitCost.String(), it.LineTotal.String()})
+			strconv.FormatInt(it.ReturnedQuantity, 10), u.fmtMoney(it.UnitCost), u.fmtMoney(it.LineTotal)})
 	}
 	t.SetRows(rows)
 	head := widget.NewLabel(fmt.Sprintf("%s, %s, invoice %s, %s. Total %s (discount %s, extra %s), returned %s, paid %s, balance %s.",
-		p.PurchaseNumber, p.SupplierName, p.InvoiceNumber, p.Status, u.fmtMoney(p.Total), u.fmtMoney(p.Discount),
+		p.PurchaseNumber, p.SupplierName, p.InvoiceNumber, purchaseStatusLabel(p.Status), u.fmtMoney(p.Total), u.fmtMoney(p.Discount),
 		u.fmtMoney(p.AdditionalCosts), u.fmtMoney(p.ReturnedAmount), u.fmtMoney(p.AmountPaid), u.fmtMoney(p.Balance())))
 	head.Wrapping = fyne.TextWrapWord
 	showTable(u, "Purchase "+p.PurchaseNumber, container.NewBorder(head, nil, nil, nil, t), fyne.NewSize(860, 420))
@@ -289,26 +427,35 @@ func (u *UI) purchaseReturnDialog(p domain.Purchase, onSaved func()) {
 		return
 	}
 	entries := map[int64]*widget.Entry{}
-	form := widget.NewForm()
+	itemFields := []fyne.CanvasObject{}
+	var firstEntry *widget.Entry
 	for _, it := range full.Items {
 		remaining := it.Quantity - it.ReturnedQuantity
 		if remaining <= 0 {
 			continue
 		}
 		batchQty := int64(0)
-		if batches, err := u.app.ListBatches(u.ctx(), u.token, repositoryBatchFilter(it.MedicineID)); err == nil {
-			for _, b := range batches {
-				if b.ID == it.BatchID {
-					batchQty = b.Quantity
-					break
-				}
+		batches, err := u.app.ListBatches(u.ctx(), u.token, repositoryBatchFilter(it.MedicineID))
+		if err != nil {
+			u.fail(err)
+			return
+		}
+		for _, b := range batches {
+			if b.ID == it.BatchID {
+				batchQty = b.Quantity
+				break
 			}
 		}
 		e := widget.NewEntry()
 		e.SetPlaceHolder("0")
 		entries[it.ID] = e
-		form.Append(fmt.Sprintf("%s (batch %s, up to %d, in stock %d, %s each)",
-			it.MedicineName, it.BatchNo, remaining, batchQty, u.fmtMoney(it.UnitCost)), e)
+		if firstEntry == nil {
+			firstEntry = e
+		}
+		itemFields = append(itemFields, container.NewVBox(
+			fieldLabel(fmt.Sprintf("%s (batch %s, up to %d, in stock %d, %s each)",
+				it.MedicineName, it.BatchNo, remaining, batchQty, u.fmtMoney(it.UnitCost))),
+			tall(e)))
 	}
 	if len(entries) == 0 {
 		u.info("Nothing to return", "Every line of this purchase has already been returned to the supplier.")
@@ -326,12 +473,17 @@ func (u *UI) purchaseReturnDialog(p domain.Purchase, onSaved func()) {
 	method.SetSelectedIndex(0)
 	ref := widget.NewEntry()
 	ref.SetPlaceHolder("credit note / refund reference (optional)")
-	content := container.NewVScroll(container.NewVBox(
+	formContent := []fyne.CanvasObject{
 		widget.NewLabel(fmt.Sprintf("%s, %s, total %s, already returned %s.", full.PurchaseNumber, full.SupplierName,
 			u.fmtMoney(full.Total), u.fmtMoney(full.ReturnedAmount))),
 		hint("Enter the quantity going back. The app refuses more than the batch still has on hand, because sold stock cannot be returned to the supplier."),
-		form,
-		widget.NewForm(widget.NewFormItem("Refund method", method), widget.NewFormItem("Reference", ref), widget.NewFormItem("Reason *", reason))))
+	}
+	formContent = append(formContent, itemFields...)
+	formContent = append(formContent,
+		container.NewVBox(fieldLabel("Refund method"), tall(method)),
+		container.NewVBox(fieldLabel("Reference"), tall(ref)),
+		container.NewVBox(fieldLabel("Reason *"), reason))
+	content := container.NewVScroll(container.New(verticalGapLayout{gap: spaceS}, formContent...))
 	u.formDialog("Return stock to supplier", "Record return", content, fyne.NewSize(680, 560), func() error {
 		var lines []domain.PurchaseReturnLine
 		for id, e := range entries {
@@ -365,6 +517,9 @@ func (u *UI) purchaseReturnDialog(p domain.Purchase, onSaved func()) {
 		u.info("Supplier return recorded", fmt.Sprintf("%s: %s via %s.", pr.ReturnNumber, u.fmtMoney(pr.RefundAmount), methods[i]))
 		return nil
 	})
+	if firstEntry != nil {
+		u.win.Canvas().Focus(firstEntry)
+	}
 }
 
 func (u *UI) purchaseReturnsDialog() {
@@ -375,15 +530,21 @@ func (u *UI) purchaseReturnsDialog() {
 	}
 	table := newDataTable([]string{"Return", "When", "Purchase", "Supplier", "Amount", "Method", "Reference", "Reason"},
 		[]float32{110, 140, 110, 190, 110, 100, 150, 240})
+	table.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading,
+		fyne.TextAlignTrailing, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading})
 	var rows [][]string
 	for _, r := range list {
 		rows = append(rows, []string{r.ReturnNumber, r.CreatedAt.Local().Format("2006-01-02 15:04"), r.PurchaseNumber,
 			r.SupplierName, u.fmtMoney(r.RefundAmount), r.RefundMethod, r.Reference, r.Reason})
 	}
 	table.SetRows(rows)
+	content := fyne.CanvasObject(table)
+	if len(rows) == 0 {
+		content = emptyState("No supplier returns yet", "Supplier returns will appear here after stock is sent back.")
+	}
 	showTable(u, "Supplier returns", container.NewBorder(
 		hint("Each return reduces the batch quantity and the amount owed on the invoice. The original purchase is never deleted."),
-		nil, nil, nil, table), fyne.NewSize(940, 500))
+		nil, nil, nil, content), fyne.NewSize(940, 500))
 }
 
 // purchaseItemForm collects one invoice line for a chosen medicine.
@@ -395,18 +556,24 @@ func (u *UI) purchaseItemForm(m domain.Medicine, add func(domain.PurchaseItem)) 
 	price := widget.NewEntry()
 	inPacks := widget.NewCheck("", nil)
 	packInfo := ""
-	rows := []*widget.FormItem{
-		widget.NewFormItem("Batch / lot number *", batch), widget.NewFormItem("Expiry date *", expiry),
+	fields := []fyne.CanvasObject{
+		container.NewVBox(fieldLabel("Batch / lot number *"), tall(batch)),
+		container.NewVBox(fieldLabel("Expiry date *"), tall(expiry)),
 	}
 	if m.UnitsPerPack > 1 {
 		packInfo = fmt.Sprintf("1 %s = %d %ss", m.PackName, m.UnitsPerPack, m.StockUnit)
-		rows = append(rows, widget.NewFormItem("Enter quantity and cost per "+m.PackName, inPacks))
+		fields = append(fields, container.NewVBox(fieldLabel("Enter quantity and cost per "+m.PackName), inPacks))
 	}
-	rows = append(rows,
-		widget.NewFormItem("Quantity *", qty),
-		widget.NewFormItem("Purchase cost *", cost),
-		widget.NewFormItem("Selling price per "+m.StockUnit+" *", price))
-	content := container.NewVBox(widget.NewLabel(m.Name+" "+m.Strength), hint(packInfo+"\nQuantities are stored in "+m.StockUnit+"s."), widget.NewForm(rows...))
+	fields = append(fields,
+		container.NewVBox(fieldLabel("Quantity *"), tall(qty)),
+		container.NewVBox(fieldLabel("Purchase cost *"), tall(cost)),
+		container.NewVBox(fieldLabel("Selling price per "+m.StockUnit+" *"), tall(price)))
+	formContent := []fyne.CanvasObject{
+		widget.NewLabel(m.Name + " " + m.Strength),
+		hint(packInfo + "\nQuantities are stored in " + m.StockUnit + "s."),
+	}
+	formContent = append(formContent, fields...)
+	content := container.NewVScroll(container.New(verticalGapLayout{gap: spaceS}, formContent...))
 	u.formDialog("Add purchase item", "Add", content, fyne.NewSize(500, 440), func() error {
 		q, err := parseQty(qty.Text)
 		if err != nil {
@@ -438,6 +605,7 @@ func (u *UI) purchaseItemForm(m domain.Medicine, add func(domain.PurchaseItem)) 
 		add(it)
 		return nil
 	})
+	u.win.Canvas().Focus(batch)
 }
 
 // pickMedicine shows a searchable list of active medicines.

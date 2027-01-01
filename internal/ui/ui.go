@@ -195,6 +195,15 @@ func (u *UI) infoThen(title, msg string, onClosed func()) {
 
 func (u *UI) confirm(title, msg string, yes func()) { u.confirmThen(title, msg, yes, nil) }
 
+func (u *UI) confirmAction(title, msg, actionLabel string, action func()) {
+	d := dialog.NewCustomConfirm(title, actionLabel, "Cancel", widget.NewLabel(msg), func(ok bool) {
+		if ok {
+			action()
+		}
+	}, u.win)
+	d.Show()
+}
+
 func (u *UI) confirmThen(title, msg string, yes func(), onClosed func()) {
 	d := dialog.NewConfirm(title, msg, func(ok bool) {
 		if ok {
@@ -353,11 +362,12 @@ func (c *shortcutCatcher) Cursor() desktop.Cursor        { return desktop.TextCu
 // cellStyle describes how one table cell is drawn. A non-empty badge draws a
 // soft coloured pill behind the text (used for sale status).
 type cellStyle struct {
-	text       string
-	align      fyne.TextAlign
-	bold       bool
-	importance widget.Importance
-	badge      fyne.ThemeColorName
+	text            string
+	align           fyne.TextAlign
+	bold            bool
+	importance      widget.Importance
+	badge           fyne.ThemeColorName
+	badgeBackground color.Color
 }
 
 // dataTable is a read-only table with column headers and single-row selection.
@@ -532,6 +542,7 @@ func (t *dataTable) SetRows(rows [][]string) {
 // SetColumns replaces the headers (used by the generic report viewer).
 func (t *dataTable) SetColumns(cols []string, widths []float32) {
 	t.cols = cols
+	t.flexMin, t.flexWeight, t.lastWidth = nil, nil, -1
 	t.colWidths = make([]float32, len(cols))
 	for i := range cols {
 		w := float32(140)
@@ -672,7 +683,7 @@ func (c *styledCell) setStyle(s cellStyle) {
 func (c *styledCell) CreateRenderer() fyne.WidgetRenderer {
 	c.ExtendBaseWidget(c)
 	bg := canvas.NewRectangle(color.Transparent)
-	bg.CornerRadius = 6
+	bg.CornerRadius = radiusM
 	label := widget.NewLabel("")
 	label.Truncation = fyne.TextTruncateEllipsis
 	r := &styledCellRenderer{cell: c, bg: bg, label: label, objects: []fyne.CanvasObject{bg, label}}
@@ -698,7 +709,7 @@ func (r *styledCellRenderer) Layout(size fyne.Size) {
 	th := c.Theme()
 	pad := th.Size(theme.SizeNameInnerPadding)
 	ms := r.label.MinSize()
-	if c.style.badge != "" {
+	if c.style.badge != "" || c.style.badgeBackground != nil {
 		measured := fyne.MeasureText(c.style.text, th.Size(theme.SizeNameText), fyne.TextStyle{Bold: c.style.bold})
 		tw := measured.Width + 28
 		if tw < ms.Width {
@@ -755,7 +766,10 @@ func (r *styledCellRenderer) Refresh() {
 	l.TextStyle = fyne.TextStyle{Bold: c.style.bold}
 	l.Importance = c.style.importance
 	l.SetText(c.style.text)
-	if c.style.badge != "" {
+	if c.style.badgeBackground != nil {
+		r.bg.FillColor = c.style.badgeBackground
+		r.bg.Show()
+	} else if c.style.badge != "" {
 		col := th.Color(c.style.badge, v)
 		nrgba := color.NRGBAModel.Convert(col).(color.NRGBA)
 		nrgba.A = 0x80
@@ -772,7 +786,7 @@ func (r *styledCellRenderer) Refresh() {
 
 func title(text string) fyne.CanvasObject {
 	l := widget.NewLabelWithStyle(text, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	l.SizeName = "headingText"
+	l.SizeName = theme.SizeNameHeadingText
 	return l
 }
 
@@ -792,31 +806,6 @@ func colored(text string, imp widget.Importance) *widget.Label {
 	l.Importance = imp
 	return l
 }
-
-// clickCard is a card that runs onTap when the whole card is clicked.
-type clickCard struct {
-	widget.BaseWidget
-	card  fyne.CanvasObject
-	onTap func()
-}
-
-func newClickCard(card fyne.CanvasObject, onTap func()) *clickCard {
-	c := &clickCard{card: card, onTap: onTap}
-	c.ExtendBaseWidget(c)
-	return c
-}
-
-func (c *clickCard) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(c.card)
-}
-
-func (c *clickCard) Tapped(*fyne.PointEvent) {
-	if c.onTap != nil {
-		c.onTap()
-	}
-}
-
-func (c *clickCard) Cursor() desktop.Cursor { return desktop.PointerCursor }
 
 func today() time.Time { return domain.Date(time.Now()) }
 

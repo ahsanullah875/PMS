@@ -33,6 +33,8 @@ Menus a user cannot use are hidden, and the program also refuses the action if i
    For strips/boxes, enter *units per pack* and a *pack name*. A barcode (optional) must be unique among active medicines.
 4. **Users → Add user** for each cashier or pharmacist. Cashiers sell and handle customers/cash; pharmacists also manage medicines, stock, purchases and returns.
 
+When running with `--demo`, **Settings** contains **Load one year of sample data**. It is available only in the separate demo database and adds a complete sample business year: medicines, stock, suppliers, purchases, customers, sales, returns, customer and supplier payments, expenses and cash sessions.
+
 ## Medicines list
 
 **Medicines** opens with the search box focused. Type part of a name, generic name, brand or barcode to filter the list. A barcode scanner types the code and presses Enter; a single match is selected.

@@ -39,7 +39,7 @@ func (u *UI) expensesScreen() fyne.CanvasObject {
 	stateDetail.Alignment = fyne.TextAlignCenter
 	stateDetail.Wrapping = fyne.TextWrapWord
 	stateActions := container.NewHBox()
-	stateContent := container.NewVBox(stateMsg, stateDetail, container.NewCenter(stateActions))
+	stateContent := container.New(verticalGapLayout{gap: spaceS}, stateMsg, stateDetail, container.NewCenter(stateActions))
 	stateBox := container.NewCenter(container.NewGridWrap(fyne.NewSize(460, 140), stateContent))
 
 	setState := func(msg, detail string, actions ...fyne.CanvasObject) {
@@ -61,6 +61,22 @@ func (u *UI) expensesScreen() fyne.CanvasObject {
 	}
 
 	var reload func()
+	clearSearch := widget.NewButton("Clear search", func() {
+		search.SetText("")
+		u.win.Canvas().Focus(search)
+	})
+	retry := widget.NewButton("Retry", func() {
+		if reload != nil {
+			reload()
+		}
+	})
+	add := widget.NewButtonWithIcon("Add expense", theme.ContentAddIcon(), func() {
+		u.expenseForm(domain.Expense{}, reload)
+	})
+	add.Importance = widget.HighImportance
+	emptyAdd := widget.NewButtonWithIcon("Add expense", theme.ContentAddIcon(), func() {})
+	emptyAdd.Importance = widget.HighImportance
+	var updateActions func()
 	reload = func() {
 		f, err := dateValue(from, "from date")
 		if err != nil {
@@ -80,7 +96,10 @@ func (u *UI) expensesScreen() fyne.CanvasObject {
 			}
 			expenses = nil
 			table.SetRows(nil)
-			setState("Could not load expenses", application.Friendly(err), widget.NewButton("Retry", func() { reload() }))
+			if updateActions != nil {
+				updateActions()
+			}
+			setState("Could not load expenses", application.Friendly(err), tall(retry))
 			return
 		}
 		filter := strings.ToLower(strings.TrimSpace(search.Text))
@@ -97,21 +116,24 @@ func (u *UI) expensesScreen() fyne.CanvasObject {
 				u.fmtMoney(e.Amount), methodLabel(e.PaymentMethod), e.Reference, e.CreatedByName})
 		}
 		table.SetRows(rows)
+		if updateActions != nil {
+			updateActions()
+		}
 		totalL.SetText(fmt.Sprintf("%d expense(s), total %s", len(rows), u.fmtMoney(money.Money(total))))
 		if len(rows) > 0 {
 			hideState()
 			return
 		}
 		if filter != "" {
-			clearBtn := widget.NewButton("Clear search", func() { search.SetText("") })
-			setState("No expenses match your search", fmt.Sprintf("No category or description matches %q.", strings.TrimSpace(search.Text)), clearBtn)
+			setState("No expenses match your search", fmt.Sprintf("No category or description matches %q.", strings.TrimSpace(search.Text)), tall(clearSearch))
 			return
 		}
-		addBtn := widget.NewButtonWithIcon("Add expense", theme.ContentAddIcon(), func() { u.expenseForm(domain.Expense{}, reload) })
-		addBtn.Importance = widget.HighImportance
-		setState("No expenses yet", "Record rent, salaries, utilities and other costs.", addBtn)
+		setState("No expenses in this date range", "Change the dates or add an expense.", tall(emptyAdd))
 	}
 	search.OnChanged = func(string) { reload() }
+	search.OnSubmitted = func(string) { reload() }
+	from.OnSubmitted = func(string) { reload() }
+	to.OnSubmitted = func(string) { reload() }
 
 	selected := func() (domain.Expense, bool) {
 		if table.selected < 0 || table.selected >= len(expenses) {
@@ -120,8 +142,7 @@ func (u *UI) expensesScreen() fyne.CanvasObject {
 		}
 		return expenses[table.selected], true
 	}
-	add := widget.NewButtonWithIcon("Add expense", theme.ContentAddIcon(), func() { u.expenseForm(domain.Expense{}, reload) })
-	add.Importance = widget.HighImportance
+	emptyAdd.OnTapped = func() { u.expenseForm(domain.Expense{}, reload) }
 	edit := widget.NewButton("Edit", func() {
 		if e, ok := selected(); ok {
 			u.expenseForm(e, reload)
@@ -132,7 +153,7 @@ func (u *UI) expensesScreen() fyne.CanvasObject {
 		if !ok {
 			return
 		}
-		u.confirm("Delete expense", fmt.Sprintf("Delete %s (%s) dated %s?\n\nThis is recorded in the audit log.", e.Category, u.fmtMoney(e.Amount), e.ExpenseDate.Format(domain.DateLayout)), func() {
+		u.confirmAction("Delete expense", fmt.Sprintf("Delete %s (%s) dated %s?\n\nThis is recorded in the audit log.", e.Category, u.fmtMoney(e.Amount), e.ExpenseDate.Format(domain.DateLayout)), "Delete expense", func() {
 			if err := u.app.DeleteExpense(u.ctx(), u.token, e.ID); err != nil {
 				u.fail(err)
 				return
@@ -140,17 +161,33 @@ func (u *UI) expensesScreen() fyne.CanvasObject {
 			reload()
 		})
 	})
-	show := widget.NewButton("Show", reload)
-	show.Importance = widget.HighImportance
+	show := widget.NewButton("Apply filters", reload)
+	updateActions = func() {
+		selected := table.selected >= 0 && table.selected < len(expenses)
+		if selected {
+			edit.Enable()
+			del.Enable()
+		} else {
+			edit.Disable()
+			del.Disable()
+		}
+	}
+	table.onSelect = func(int) { updateActions() }
 
 	reload()
-	top := container.NewVBox(
-		pageHeader("Expenses", add),
-		container.NewHBox(widget.NewLabel("From"), container.NewGridWrap(fyne.NewSize(150, 36), from),
-			widget.NewLabel("To"), container.NewGridWrap(fyne.NewSize(150, 36), to),
-			container.NewGridWrap(fyne.NewSize(240, 36), search), show),
-		container.NewHBox(edit, del, spacer(), totalL),
-		hint("Operating expenses (rent, salaries, utilities, transport...) reduce the estimated net profit. Only administrators can record or change them."))
+	show.Importance = widget.MediumImportance
+	filterPanel := surfaceCardWithPadding(container.New(verticalGapLayout{gap: spaceS},
+		container.NewBorder(nil, nil,
+			container.NewHBox(
+				container.NewVBox(fieldLabel("From"), container.NewGridWrap(fyne.NewSize(150, 44), tall(from))),
+				container.NewVBox(fieldLabel("To"), container.NewGridWrap(fyne.NewSize(150, 44), tall(to))),
+			),
+			tall(show),
+			container.NewVBox(fieldLabel("Category or description"), tall(search))),
+		container.NewBorder(nil, nil, container.NewHBox(tall(edit), tall(del)), nil, totalL),
+		hint("Operating expenses (rent, salaries, utilities, transport...) reduce estimated net profit. Only administrators can record or change them."),
+	), spaceL)
+	top := container.New(verticalGapLayout{gap: spaceM}, u.pageHeader("Expenses", tall(add)), filterPanel)
 	return container.NewBorder(top, nil, nil, nil, container.NewStack(table, stateBox))
 }
 
@@ -176,13 +213,13 @@ func (u *UI) expenseForm(e domain.Expense, onSaved func()) {
 	}
 	ref := widget.NewEntry()
 	ref.SetText(e.Reference)
-	content := widget.NewForm(
-		widget.NewFormItem("Category *", category),
-		widget.NewFormItem("Description", description),
-		widget.NewFormItem("Amount *", amount),
-		widget.NewFormItem("Date *", date),
-		widget.NewFormItem("Paid by", method),
-		widget.NewFormItem("Reference", ref),
+	content := container.New(verticalGapLayout{gap: spaceS},
+		container.NewVBox(fieldLabel("Category *"), tall(category)),
+		container.NewVBox(fieldLabel("Description"), tall(description)),
+		container.NewVBox(fieldLabel("Amount *"), tall(amount)),
+		container.NewVBox(fieldLabel("Date *"), tall(date)),
+		container.NewVBox(fieldLabel("Paid by"), tall(method)),
+		container.NewVBox(fieldLabel("Reference"), tall(ref)),
 	)
 	heading := "Add expense"
 	if editing {
@@ -214,4 +251,5 @@ func (u *UI) expenseForm(e domain.Expense, onSaved func()) {
 		onSaved()
 		return nil
 	})
+	u.win.Canvas().Focus(category)
 }

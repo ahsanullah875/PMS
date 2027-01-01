@@ -69,7 +69,7 @@ func (u *UI) usersScreen() fyne.CanvasObject {
 		})
 	})
 	reload()
-	top := container.NewVBox(title("Users"), container.NewHBox(add, edit, reset),
+	top := container.NewVBox(u.pageHeader("Users", add), container.NewHBox(edit, reset),
 		hint("Administrators manage everything. Pharmacists manage medicines, stock, purchases, returns and customer accounts but cannot manage users, settings, backups or expenses. Cashiers sell, take customer payments and open/close the cash drawer. Users are deactivated, never deleted, so history stays intact."))
 	return container.NewBorder(top, nil, nil, nil, table)
 }
@@ -210,20 +210,20 @@ func (u *UI) settingsScreen() fyne.CanvasObject {
 	backupNote := hint("Automatic backups run when the program starts and exits, at most once per day. " +
 		"They go to the backup folder with names starting auto-, are verified like manual backups, and only the newest ones are kept. " +
 		"Manual backups are never deleted. A backup on this computer does not protect you from disk failure or theft: copy backups to a USB drive or another computer.")
-	bottom := container.NewVBox(taxNote, backupNote, save)
+	bottom := container.NewVBox(taxNote, backupNote)
 	if u.demo {
-		demoBtn := widget.NewButton("Load sample medicines and stock (demo database only)", func() {
-			u.confirm("Load demo data", "Add sample medicines, a supplier and stock to this DEMO database?\n(Your real database is separate and is not touched.)", func() {
+		demoBtn := widget.NewButton("Load one year of sample data (demo database only)", func() {
+			u.confirm("Load demo data", "Add a complete sample business year to this DEMO database: medicines, stock, suppliers, purchases, customers, sales, returns, expenses, payments and cash sessions.\n(Your real database is separate and is not touched.)", func() {
 				if err := u.app.SeedDemoData(u.ctx(), u.token); err != nil {
 					u.fail(err)
 					return
 				}
-				u.info("Demo data loaded", "Sample medicines and stock were added. Open Medicines or Point of Sale to try them.")
+				u.info("Demo data loaded", "One year of sample data was added. Open Reports, Medicines or Point of Sale to try it.")
 			})
 		})
 		bottom.Add(demoBtn)
 	}
-	return container.NewBorder(title("Settings"), bottom, nil, nil, container.NewVScroll(form))
+	return container.NewBorder(u.pageHeader("Settings", save), bottom, nil, nil, container.NewVScroll(form))
 }
 
 func pctText(bp int64) string {
@@ -319,6 +319,6 @@ func (u *UI) backupScreen() fyne.CanvasObject {
 	help := hint("Make a backup regularly (for example at the end of each day) and copy the files to a USB drive or another computer. " +
 		"A backup on the same computer does not protect you if the computer is lost or its disk fails. Backups are never overwritten, and each one is checked right after it is written. " +
 		"Automatic backups (auto-...) and manual backups (pharmacy-pos-...) can both be restored from this list.")
-	top := container.NewVBox(title("Backup & Restore"), dirLbl, autoLbl, container.NewHBox(backupBtn, restoreBtn), status, help)
+	top := container.NewVBox(u.pageHeader("Backup & Restore", backupBtn), dirLbl, autoLbl, container.NewHBox(restoreBtn), status, help)
 	return container.NewBorder(top, nil, nil, nil, table)
 }

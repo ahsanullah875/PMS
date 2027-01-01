@@ -63,7 +63,7 @@ func (u *UI) salesScreen() fyne.CanvasObject {
 		colDue
 	)
 	cols := []string{"Receipt", "Date / time", "Cashier", "Customer", "Status", "Payment", "Subtotal", "Discount", "Tax", "Total", "Due"}
-	widths := []float32{135, 165, 125, 190, 175, 105, 110, 90, 85, 115, 100}
+	widths := []float32{94, 130, 56, 78, 90, 72, 82, 68, 62, 82, 76}
 	aligns := make([]fyne.TextAlign, len(cols))
 	for _, c := range []int{colSubtotal, colDiscount, colTax, colTotal, colDue} {
 		aligns[c] = fyne.TextAlignTrailing
@@ -72,6 +72,7 @@ func (u *UI) salesScreen() fyne.CanvasObject {
 	var sales []domain.Sale
 	table := newDataTable(cols, widths)
 	table.SetColumnAlignments(aligns)
+	table.SetFlexibleColumns(widths, []float32{1.5, 1.5, 1, 2, 1.2, 0, 0, 0, 0, 0, 0})
 	table.styleCell = func(row, col int, text string) cellStyle {
 		st := cellStyle{text: text}
 		if col == colStatus && row >= 0 && row < len(sales) {
@@ -131,10 +132,10 @@ func (u *UI) salesScreen() fyne.CanvasObject {
 		stateDetail.SetText(detail)
 		stateActions.Objects = nil
 		if showNewSale {
-			stateActions.Objects = append(stateActions.Objects, newSaleBtn)
+			stateActions.Objects = append(stateActions.Objects, tall(newSaleBtn))
 		}
 		if showRetry {
-			stateActions.Objects = append(stateActions.Objects, retryBtn)
+			stateActions.Objects = append(stateActions.Objects, tall(retryBtn))
 		}
 		stateActions.Refresh()
 		stateBox.Refresh()
@@ -195,13 +196,20 @@ func (u *UI) salesScreen() fyne.CanvasObject {
 			if !ok || s.Status != domain.SaleCompleted {
 				return
 			}
-			u.confirm("Cancel whole sale",
+			u.confirmAction("Cancel whole sale",
 				fmt.Sprintf("Cancel sale %s for a total of %s?\n\nAll items move into quarantine and the customer is refunded. The sale stays in the records.", s.ReceiptNumber, u.fmtMoney(s.Total)),
+				"Cancel sale",
 				func() { u.cancelSaleDialog(s, reload) })
 		})
 		cancelBtn.Importance = widget.DangerImportance
-		leftActions.Add(retBtn)
 	}
+	leftActions.Objects = nil
+	actionButtons := []fyne.CanvasObject{tall(receiptBtn), tall(detailBtn)}
+	if canReturn {
+		actionButtons = append(actionButtons, tall(retBtn))
+	}
+	leftActions.Objects = actionButtons
+	leftActions.Refresh()
 	updateActions()
 
 	statusValue := func() domain.SaleStatus {
@@ -360,29 +368,28 @@ func (u *UI) salesScreen() fyne.CanvasObject {
 	paySel.OnChanged = func(string) { reload() }
 
 	quickRow := container.NewBorder(nil, nil,
-		container.NewHBox(widget.NewLabel("Quick:"), quickToday, quickYesterday, quick7, quickMonth),
-		container.NewHBox(container.NewGridWrap(fyne.NewSize(250, 36), search), showBtn))
+		container.NewHBox(fieldLabel("Quick dates"), tall(quickToday), tall(quickYesterday), tall(quick7), tall(quickMonth)),
+		tall(showBtn),
+		container.NewGridWrap(fyne.NewSize(250, 56), container.NewVBox(fieldLabel("Receipt number"), tall(search))))
 	dateRow := container.NewHBox(
-		widget.NewLabel("From"), container.NewGridWrap(fyne.NewSize(140, 36), from),
-		widget.NewLabel("To"), container.NewGridWrap(fyne.NewSize(140, 36), to),
-		widget.NewLabel("Status"), container.NewGridWrap(fyne.NewSize(150, 36), statusSel))
-	filterRow := container.NewHBox(
-		widget.NewLabel("Payment"), container.NewGridWrap(fyne.NewSize(180, 36), paySel),
+		container.NewVBox(fieldLabel("From"), container.NewGridWrap(fyne.NewSize(140, 44), tall(from))),
+		container.NewVBox(fieldLabel("To"), container.NewGridWrap(fyne.NewSize(140, 44), tall(to))),
+		container.NewVBox(fieldLabel("Status"), container.NewGridWrap(fyne.NewSize(180, 44), tall(statusSel))),
+		container.NewVBox(fieldLabel("Payment"), container.NewGridWrap(fyne.NewSize(220, 44), tall(paySel))),
 		hint("Receipt search ignores dates."))
 
 	var actionRow fyne.CanvasObject = leftActions
 	if canReturn {
-		actionRow = container.NewBorder(nil, nil, nil, cancelBtn, leftActions)
+		actionRow = container.NewBorder(nil, nil, nil, tall(cancelBtn), leftActions)
 	}
-	top := container.NewVBox(
-		pageHeader("Sales History", newSaleBtn),
+	filterPanel := surfaceCardWithPadding(container.New(verticalGapLayout{gap: spaceS},
 		quickRow,
 		dateRow,
-		filterRow,
-		actionRow,
-		widget.NewSeparator(),
-		summary,
-		widget.NewSeparator(),
+		container.NewBorder(nil, nil, actionRow, nil, summary),
+	), spaceL)
+	top := container.New(verticalGapLayout{gap: spaceM},
+		u.pageHeader("Sales History", tall(newSaleBtn)),
+		filterPanel,
 	)
 	if !u.user.Role.Can(domain.PermSalesViewAll) {
 		top.Add(hint("You can see the sales you made."))

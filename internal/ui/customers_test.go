@@ -447,6 +447,13 @@ func TestCustomersSelectionActionsAndSorting(t *testing.T) {
 		t.Fatalf("archive label for active customer = %q, want Archive", archive.Text)
 	}
 
+	test.Tap(archive)
+	confirmation := g.ui.win.Canvas().Overlays().Top()
+	if confirmation == nil || buttonWithText(confirmation, "Archive customer") == nil {
+		t.Fatal("archive confirmation should name the action")
+	}
+	test.Tap(buttonWithText(confirmation, "Cancel"))
+
 	// Each action opens its dialog for the selected customer.
 	test.Tap(edit)
 	top := g.ui.win.Canvas().Overlays().Top()
@@ -484,6 +491,9 @@ func TestCustomersSelectionActionsAndSorting(t *testing.T) {
 		t.Fatal("Show archived checkbox not found")
 	}
 	test.Tap(showArchived)
+	if !showArchived.Checked {
+		t.Fatal("Show archived should toggle when tapped")
+	}
 	g.ui.win.Content().Refresh()
 	ws = customersWidgetsOf(t, g)
 	if len(ws.table.rows) != 4 {

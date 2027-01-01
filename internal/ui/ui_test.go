@@ -264,7 +264,7 @@ func TestGUICheckoutAndCashierRestrictions(t *testing.T) {
 	if !hasText(g.content(), "Change due") {
 		t.Error("change should be displayed")
 	}
-	btn := findButton(g.content(), "Complete Sale")
+	btn := findButton(g.content(), "Complete sale (F9)")
 	if btn == nil || btn.Disabled() {
 		t.Fatal("complete sale button should be enabled with a valid cart")
 	}
@@ -284,7 +284,7 @@ func TestGUICheckoutAndCashierRestrictions(t *testing.T) {
 		t.Fatal("receipt dialog missing")
 	}
 	// The cart was emptied and a fresh checkout id will be used for the next customer.
-	test.Tap(findButton(g.content(), "Complete Sale"))
+	test.Tap(findButton(g.content(), "Complete sale (F9)"))
 	if n, _ := g.app.ListSales(g.ctx, g.ui.token, repository.SaleFilter{}); len(n) != 1 {
 		t.Fatalf("an empty cart must not create another sale, got %d sales", len(n))
 	}

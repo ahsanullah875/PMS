@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -18,17 +19,10 @@ import (
 	"pharmacy-pos/internal/money"
 )
 
-func warnMoney(m money.Money) widget.Importance {
-	if m > 0 {
-		return widget.WarningImportance
-	}
-	return widget.MediumImportance
-}
-
 // ---- dashboard -------------------------------------------------------------
 
 func (u *UI) dashboardScreen() fyne.CanvasObject {
-	body := container.NewVBox()
+	body := container.New(verticalGapLayout{gap: spaceL})
 	var load func()
 	load = func() {
 		d, err := u.app.Dashboard(u.ctx(), u.token)
@@ -36,149 +30,180 @@ func (u *UI) dashboardScreen() fyne.CanvasObject {
 			u.fail(err)
 			return
 		}
-		section := func(text string) fyne.CanvasObject {
-			return sectionLabel(text)
+
+		revValue := widget.NewLabelWithStyle(u.fmtMoney(d.TodayTotal), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+		revValue.SizeName = SizeNameKeyFigure
+		revValue.Importance = widget.HighImportance
+		revValue.Wrapping = fyne.TextWrapWord
+		revenueTile := dashboardKPITile("Today's revenue", revValue)
+
+		gpValue := widget.NewLabelWithStyle(u.fmtMoney(d.TodayProfit), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+		gpValue.SizeName = SizeNameKeyFigure
+		gpValue.Wrapping = fyne.TextWrapWord
+		profitTile := dashboardKPITile("Gross profit", gpValue)
+
+		scValue := widget.NewLabelWithStyle(fmt.Sprintf("%d", d.TodaySalesCount), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+		scValue.SizeName = SizeNameKeyFigure
+		salesTile := dashboardKPITile("Sales count", scValue)
+
+		cashRow := func(label string, m money.Money) fyne.CanvasObject {
+			l := widget.NewLabel(label)
+			l.Importance = widget.MediumImportance
+			v := widget.NewLabelWithStyle(u.fmtMoney(m), fyne.TextAlignTrailing, fyne.TextStyle{Bold: true})
+			v.SizeName = theme.SizeNameCaptionText
+			return container.NewHBox(l, layout.NewSpacer(), v)
 		}
-		warn := func(n int) widget.Importance {
-			if n > 0 {
-				return widget.WarningImportance
+		cashTile := dashboardKPITile("Cash / non-cash", container.NewVBox(
+			cashRow("Cash", d.CashSales),
+			cashRow("Non-cash", d.NonCashSales),
+		))
+		summary := container.New(weightedLayout{
+			weights: []float32{1, 1, 1, 1},
+			gap:     spaceL,
+		}, revenueTile, profitTile, salesTile, cashTile)
+
+		inventoryReview := func(filter int) fyne.CanvasObject {
+			if u.navBtns["inventory"] == nil {
+				return nil
 			}
-			return widget.MediumImportance
+			b := widget.NewButton("Review", func() {
+				u.inventoryInitialFilter = filter
+				u.navigate("inventory")
+			})
+			b.Importance = widget.LowImportance
+			return b
 		}
+		reportsReview := func() fyne.CanvasObject {
+			if u.navBtns["reports"] == nil {
+				return nil
+			}
+			b := widget.NewButton("Review", func() {
+				u.reportsInitial = "Low-stock medicines"
+				u.navigate("reports")
+			})
+			b.Importance = widget.LowImportance
+			return b
+		}()
 
-		// 1. Today: large cards.
-		todayCards := container.NewGridWithColumns(4,
-			u.statCard("Revenue", u.fmtMoney(d.TodayTotal), widget.MediumImportance, true),
-			u.statCard("Gross profit", u.fmtMoney(d.TodayProfit), widget.MediumImportance, true),
-			u.statCard("Number of sales", fmt.Sprintf("%d", d.TodaySalesCount), widget.MediumImportance, true),
-			u.statCard("Cash / non-cash", u.fmtMoney(d.CashSales)+" / "+u.fmtMoney(d.NonCashSales), widget.MediumImportance, true),
-		)
+		stockPanel := surfaceCardWithPadding(container.NewVBox(
+			dashboardSectionTitle("Stock alerts"),
+			dashboardAlertRow("Expired batches", d.ExpiredBatches, widget.DangerImportance, inventoryReview(2)),
+			dashboardAlertRow(fmt.Sprintf("Expiring within %d days", u.settings.NearExpiryDays), d.NearExpiryBatches, widget.WarningImportance, inventoryReview(1)),
+			dashboardAlertRow("Low-stock medicines", d.LowStockCount, widget.WarningImportance, reportsReview),
+		), spaceL)
 
-		// 2. Needs attention: compact list.
-		allClear := d.ExpiredBatches == 0 && d.NearExpiryBatches == 0 && d.LowStockCount == 0
-		var attention fyne.CanvasObject
-		if allClear {
-			attention = widget.NewLabel("All clear")
-			attention.(*widget.Label).Importance = widget.MediumImportance
-		} else {
-			attention = container.NewVBox(
-				attentionRow(theme.NewThemedResource(theme.ErrorIcon()), "Expired batches", d.ExpiredBatches, func() {
-					u.inventoryInitialFilter = 2
-					u.navigate("inventory")
-				}),
-				attentionRow(theme.NewThemedResource(theme.InfoIcon()), fmt.Sprintf("Expiring within %d days", u.settings.NearExpiryDays), d.NearExpiryBatches, func() {
-					u.inventoryInitialFilter = 1
-					u.navigate("inventory")
-				}),
-				attentionRow(theme.NewThemedResource(theme.WarningIcon()), "Low-stock medicines", d.LowStockCount, func() {
-					u.reportsInitial = "Low-stock medicines"
-					u.navigate("reports")
-				}),
-			)
-		}
-
-		// 3. Last 7 days chart.
+		// Revenue chart.
+		chartBox := container.NewVBox(dashboardSectionTitle("Revenue, last 7 days"))
 		var maxTotal int64
 		for _, r := range d.Trend {
 			if int64(r.Total) > maxTotal {
 				maxTotal = int64(r.Total)
 			}
 		}
-		trend := container.NewVBox(sectionLabel("Last 7 days"))
 		if maxTotal == 0 {
-			trend.Add(hint("No sales recorded in the last 7 days yet. The chart appears once there are sales."))
+			var actions []fyne.CanvasObject
+			if u.navBtns["pos"] != nil {
+				b := widget.NewButton("New sale", u.newSale)
+				b.Importance = widget.HighImportance
+				actions = append(actions, tall(b))
+			}
+			empty := fullWidthEmptyState("No sales yet", "Sales will appear here once recorded.", actions...)
+			chartBox.Add(minHeight(empty, 120))
 		} else {
-			const trackWidth float32 = 320
+			const trackH float32 = 120
+			barW := float32(28)
+			cols := make([]fyne.CanvasObject, 0, len(d.Trend))
 			for _, r := range d.Trend {
 				day := r.Date
 				if t, err := time.Parse("2006-01-02", r.Date); err == nil {
-					day = t.Format("Mon 02 Jan")
+					day = t.Format("Mon 02")
 				}
-				barWidth := float32(r.Total) / float32(maxTotal) * trackWidth
-				if barWidth < 2 && r.Total > 0 {
-					barWidth = 2
+				h := float32(r.Total) / float32(maxTotal) * trackH
+				if h < 2 && r.Total > 0 {
+					h = 2
 				}
-				track := canvas.NewRectangle(colorBorder)
-				track.CornerRadius = radiusM
-				track.SetMinSize(fyne.NewSize(trackWidth, 14))
-				bar := canvas.NewRectangle(colorPrimary)
-				bar.CornerRadius = radiusM
-				bar.SetMinSize(fyne.NewSize(barWidth, 14))
-				dayLabel := widget.NewLabel(day)
-				amount := widget.NewLabelWithStyle(u.fmtMoney(r.Total), fyne.TextAlignTrailing, fyne.TextStyle{Bold: r.Total > 0})
-				row := container.NewHBox(
-					dayLabel,
-					container.NewStack(track, container.NewHBox(bar, spacer())),
-					amount,
-				)
-				trend.Add(row)
+				bar := canvas.NewRectangle(ChartBarColor())
+				bar.CornerRadius = radiusS
+				bar.SetMinSize(fyne.NewSize(barW, h))
+				if r.Date == u.app.Today().Format("2006-01-02") {
+					bar.FillColor = ChartTodayColor()
+				}
+				amount := widget.NewLabel(u.fmtMoney(r.Total))
+				amount.Alignment = fyne.TextAlignCenter
+				amount.SizeName = theme.SizeNameCaptionText
+				dayL := widget.NewLabel(day)
+				dayL.Alignment = fyne.TextAlignCenter
+				dayL.SizeName = theme.SizeNameCaptionText
+				col := container.NewBorder(amount, dayL, nil, nil, container.NewVBox(layout.NewSpacer(), bar))
+				cols = append(cols, col)
 			}
+			chartRow := container.NewHBox(cols...)
+			chartBox.Add(chartRow)
 		}
+		chartPanel := surfaceCardWithPadding(chartBox, spaceL)
 
-		// 4. Secondary figures.
-		secondary := container.NewGridWithColumns(4,
-			u.statCard("Refunds", u.fmtMoney(d.TodayRefunds), widget.MediumImportance, false),
-			u.statCard("Expenses", u.fmtMoney(d.TodayExpenses), widget.MediumImportance, false),
-			u.statCard("Customer payments", u.fmtMoney(d.TodayCustomerPayments), widget.MediumImportance, false),
-			u.statCard("Held carts", fmt.Sprintf("%d", d.HeldSalesCount), warn(d.HeldSalesCount), false),
-			u.statCard("Credit outstanding", u.fmtMoney(d.OutstandingCredit), warnMoney(d.OutstandingCredit), false),
-			u.statCard("Supplier dues", u.fmtMoney(d.SupplierPayable), warnMoney(d.SupplierPayable), false),
-			u.statCard("Active customers", fmt.Sprintf("%d", d.CustomerCount), widget.MediumImportance, false),
+		middle := container.New(weightedLayout{weights: []float32{2, 1}, gap: spaceL}, chartPanel, stockPanel)
+
+		// Recent sales.
+		recent := newDataTable([]string{"Receipt", "Time", "Customer", "Payment", "Total"}, []float32{100, 150, 110, 72, 120})
+		recent.SetFlexibleColumns(
+			[]float32{100, 150, 110, 72, 120},
+			[]float32{0, 0, 1, 0, 1},
 		)
-
-		recent := newDataTable([]string{"Receipt", "Time", "Cashier", "Customer", "Payment", "Total", "Due"}, []float32{110, 140, 120, 160, 90, 100, 90})
 		var rows [][]string
 		for _, s := range d.Recent {
 			customer := s.CustomerName
 			if customer == "" {
 				customer = "Walk-in"
 			}
-			rows = append(rows, []string{s.ReceiptNumber, s.CreatedAt.Local().Format("2006-01-02 15:04"), s.CashierName,
-				customer, string(s.PaymentStatus), u.fmtMoney(s.Total), u.fmtMoney(s.DueAmount)})
+			rows = append(rows, []string{s.ReceiptNumber, s.CreatedAt.Local().Format("2006-01-02 15:04"), customer, string(s.PaymentStatus), u.fmtMoney(s.Total)})
 		}
-		recent.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing})
+		recent.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing})
 		recent.SetRows(rows)
-
-		topMeds := newDataTable([]string{"Medicine", "Strength", "Units sold", "Units returned", "Revenue at selling price"},
-			[]float32{240, 100, 100, 110, 170})
-		var mrows [][]string
-		for _, m := range d.TopMedicines {
-			mrows = append(mrows, []string{m.Name, m.Strength, strconv.FormatInt(m.UnitsSold, 10),
-				strconv.FormatInt(m.UnitsReturned, 10), u.fmtMoney(m.GrossRevenue)})
+		recentContent := fyne.CanvasObject(minHeight(recent, 176))
+		if len(rows) == 0 {
+			var actions []fyne.CanvasObject
+			if u.navBtns["pos"] != nil {
+				b := widget.NewButton("New sale", u.newSale)
+				b.Importance = widget.HighImportance
+				actions = append(actions, tall(b))
+			}
+			recentContent = minHeight(fullWidthEmptyState("No sales yet", "Complete a sale to see its receipt here.", actions...), 144)
 		}
-		topMeds.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing})
-		topMeds.SetRows(mrows)
+		recentPanel := surfaceCardWithPadding(container.NewVBox(dashboardSectionTitle("Recent sales"), recentContent), spaceL)
 
-		returns := newDataTable([]string{"Return", "When", "Kind", "Refund", "Credit applied", "Cash refund", "Reason"},
-			[]float32{110, 140, 90, 100, 110, 100, 220})
-		var rrows [][]string
-		for _, r := range d.RecentReturns {
-			rrows = append(rrows, []string{r.ReturnNumber, r.CreatedAt.Local().Format("2006-01-02 15:04"), r.Kind,
-				u.fmtMoney(r.RefundAmount), u.fmtMoney(r.CreditApplied), u.fmtMoney(r.CashRefund), r.Reason})
+		moneyList := container.NewVBox()
+		moneyLine := func(label string, value string) {
+			l := widget.NewLabel(label)
+			l.Importance = widget.MediumImportance
+			l.Wrapping = fyne.TextWrapWord
+			v := widget.NewLabelWithStyle(value, fyne.TextAlignTrailing, fyne.TextStyle{Bold: true})
+			v.SizeName = theme.SizeNameCaptionText
+			moneyList.Add(container.NewHBox(l, layout.NewSpacer(), v))
 		}
-		returns.SetColumnAlignments([]fyne.TextAlign{fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignLeading, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignTrailing, fyne.TextAlignLeading})
-		returns.SetRows(rrows)
+		moneyLine("Refunds today", u.fmtMoney(d.TodayRefunds))
+		moneyLine("Expenses today", u.fmtMoney(d.TodayExpenses))
+		moneyLine("Customer payments", u.fmtMoney(d.TodayCustomerPayments))
+		moneyLine("Credit to collect", u.fmtMoney(d.OutstandingCredit))
+		moneyLine("Owed to suppliers", u.fmtMoney(d.SupplierPayable))
+		moneyLine("Carts on hold", fmt.Sprintf("%d", d.HeldSalesCount))
+		moneyLine("Active customers", fmt.Sprintf("%d", d.CustomerCount))
+		moneyPanel := surfaceCardWithPadding(container.NewVBox(dashboardSectionTitle("Money and accounts"), moneyList), spaceL)
+
+		bottom := container.New(weightedLayout{weights: []float32{2, 1}, gap: spaceL}, recentPanel, moneyPanel)
 
 		body.Objects = []fyne.CanvasObject{
-			section("Today"), todayCards,
-			section("Needs attention"), attention,
-			trend,
-			section("Secondary figures"), secondary,
-			section("Recent transactions"),
-			container.NewGridWrap(fyne.NewSize(780, 260), recent),
-			section("Top medicines today"),
-			container.NewGridWrap(fyne.NewSize(760, 200), topMeds),
-			section("Refunds and returns today"),
-			container.NewGridWrap(fyne.NewSize(780, 200), returns),
+			u.dashboardPageHeader("Dashboard", widget.NewLabel(u.app.Today().Format("Monday, 2 January 2006")), tall(widget.NewButton("Refresh", load))),
+			summary,
+			middle,
+			bottom,
 		}
 		body.Refresh()
 	}
 	load()
-	refresh := widget.NewButton("Refresh", load)
-	return container.NewBorder(pageHeader("Dashboard", refresh), nil, nil, nil, container.NewVScroll(body))
+	scrollContent := container.New(layout.NewCustomPaddedLayout(0, 0, 0, spaceS), body)
+	return container.NewVScroll(scrollContent)
 }
-
-// ---- medicines -------------------------------------------------------------
 
 type stockLevel int
 
@@ -201,19 +226,13 @@ func medicineStockLevel(sellable, reorder int64) stockLevel {
 func medicineStatus(active bool, level stockLevel) string {
 	base := "Active"
 	if !active {
-		base = "Archived"
+		return "Archived"
 	}
 	switch level {
 	case stockOut:
-		if active {
-			return "Out"
-		}
-		return base + " · Out"
+		return "Out of stock"
 	case stockLow:
-		if active {
-			return "Low"
-		}
-		return base + " · Low"
+		return "Low stock"
 	}
 	return base
 }
@@ -233,7 +252,7 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 		colStatus
 	)
 	cols := []string{"Name", "Strength", "Form", "Generic name", "Brand", "Barcode", "Sellable stock", "Reorder at", "Status"}
-	minWidths := []float32{150, 80, 70, 130, 100, 100, 105, 95, 80}
+	minWidths := []float32{150, 80, 70, 130, 100, 100, 105, 95, 132}
 	weights := []float32{3, 0, 0, 2.5, 1, 1, 1, 0, 0}
 	aligns := make([]fyne.TextAlign, len(cols))
 	aligns[colStock] = fyne.TextAlignTrailing
@@ -256,6 +275,9 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 		if row < 0 || row >= len(levels) {
 			return st
 		}
+		if col == colStatus && !meds[row].Active {
+			return st
+		}
 		var imp widget.Importance
 		var badge fyne.ThemeColorName
 		switch levels[row] {
@@ -264,7 +286,10 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 		case stockLow:
 			imp, badge = widget.WarningImportance, theme.ColorNameWarning
 		default:
-			return st
+			if col != colStatus {
+				return st
+			}
+			imp, badge = widget.SuccessImportance, theme.ColorNameSuccess
 		}
 		switch col {
 		case colStock, colReorder:
@@ -318,7 +343,7 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 	stateDetail.Alignment = fyne.TextAlignCenter
 	stateDetail.Wrapping = fyne.TextWrapWord
 	stateActions := container.NewHBox()
-	stateContent := container.NewVBox(stateMsg, stateDetail, container.NewCenter(stateActions))
+	stateContent := container.New(verticalGapLayout{gap: spaceS}, stateMsg, stateDetail, container.NewCenter(stateActions))
 	stateBox := container.NewCenter(container.NewGridWrap(fyne.NewSize(460, 140), stateContent))
 
 	setState := func(msg, detail string, actions ...fyne.CanvasObject) {
@@ -366,7 +391,7 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 			meds, levels = nil, nil
 			table.SetRows(nil)
 			updateActions()
-			setState("Could not load medicines", application.Friendly(err), retryBtn)
+			setState("Could not load medicines", application.Friendly(err), tall(retryBtn))
 			return
 		}
 		meds = nil
@@ -389,11 +414,11 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 		query := strings.TrimSpace(search.Text)
 		if query != "" {
 			setState("No medicines match your search",
-				fmt.Sprintf("No medicine name, generic name, brand or barcode matches %q.", query), clearSearchBtn)
+				fmt.Sprintf("No medicine name, generic name, brand or barcode matches %q.", query), tall(clearSearchBtn))
 			return
 		}
 		if canManage {
-			setState("No medicines yet", "Add a medicine to start tracking stock and sales.", emptyAddBtn)
+			setState("No medicines yet", "Add a medicine to start tracking stock and sales.", tall(emptyAddBtn))
 		} else {
 			setState("No medicines yet", "Ask an administrator or pharmacist to add the first medicine.")
 		}
@@ -425,11 +450,12 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 	}
 
 	bar := container.NewHBox()
+	var addTopBtn *widget.Button
 	if canManage {
-		add := widget.NewButtonWithIcon("Add medicine", theme.ContentAddIcon(), func() {
+		addTopBtn = widget.NewButtonWithIcon("Add medicine", theme.ContentAddIcon(), func() {
 			u.medicineForm(domain.Medicine{}, reload)
 		})
-		add.Importance = widget.HighImportance
+		addTopBtn.Importance = widget.HighImportance
 		editBtn = widget.NewButton("Edit", func() {
 			if m, ok := selectedMedicine(); ok {
 				u.medicineForm(m, reload)
@@ -441,8 +467,9 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 				return
 			}
 			if m.Active {
-				u.confirm("Archive medicine",
+				u.confirmAction("Archive medicine",
 					fmt.Sprintf("Archive %q?\n\nIt will no longer appear when selling or searching. Past sales and stock history are kept.", m.Name),
+					"Archive medicine",
 					func() {
 						if err := u.app.ArchiveMedicine(u.ctx(), u.token, m.ID); err != nil {
 							u.fail(err)
@@ -458,15 +485,24 @@ func (u *UI) medicinesScreen() fyne.CanvasObject {
 			}
 			reload()
 		})
-		bar.Objects = []fyne.CanvasObject{add, editBtn, archiveBtn}
+		bar.Objects = []fyne.CanvasObject{tall(editBtn), tall(archiveBtn)}
 	} else {
 		bar.Add(hint("View only. Ask an administrator to add or change medicines."))
 	}
 	updateActions()
-	top := container.NewVBox(
-		container.NewHBox(title("Medicines"), spacer()),
-		container.NewBorder(nil, nil, nil, showArchived, search),
+	var headerActions []fyne.CanvasObject
+	if addTopBtn != nil {
+		headerActions = append(headerActions, tall(addTopBtn))
+	}
+	filterPanel := surfaceCardWithPadding(container.New(verticalGapLayout{gap: spaceS},
+		container.NewBorder(nil, nil, nil,
+			container.NewGridWrap(fyne.NewSize(145, 44), container.NewCenter(showArchived)),
+			container.NewVBox(fieldLabel("Search medicines"), tall(search))),
 		bar,
+	), spaceL)
+	top := container.New(verticalGapLayout{gap: spaceM},
+		u.pageHeader("Medicines", headerActions...),
+		filterPanel,
 	)
 
 	reload()
@@ -509,17 +545,17 @@ func (u *UI) medicineForm(m domain.Medicine, onSaved func()) {
 	}
 	reorder.SetText(strconv.FormatInt(def, 10))
 
-	content := container.NewVScroll(widget.NewForm(
-		widget.NewFormItem("Name *", name),
-		widget.NewFormItem("Generic name", generic),
-		widget.NewFormItem("Brand / manufacturer", brand),
-		widget.NewFormItem("Strength", strength),
-		widget.NewFormItem("Dosage form *", form),
-		widget.NewFormItem("Barcode", barcode),
-		widget.NewFormItem("Stock unit *", unit),
-		widget.NewFormItem("Units per pack", perPack),
-		widget.NewFormItem("Pack name", packName),
-		widget.NewFormItem("Reorder threshold", reorder),
+	content := container.NewVScroll(container.New(verticalGapLayout{gap: spaceM},
+		container.NewVBox(fieldLabel("Name *"), tall(name)),
+		container.NewVBox(fieldLabel("Generic name"), tall(generic)),
+		container.NewVBox(fieldLabel("Brand / manufacturer"), tall(brand)),
+		container.NewVBox(fieldLabel("Strength"), tall(strength)),
+		container.NewVBox(fieldLabel("Dosage form *"), tall(form)),
+		container.NewVBox(fieldLabel("Barcode"), tall(barcode)),
+		container.NewVBox(fieldLabel("Stock unit *"), tall(unit)),
+		container.NewVBox(fieldLabel("Units per pack"), tall(perPack)),
+		container.NewVBox(fieldLabel("Pack name"), tall(packName)),
+		container.NewVBox(fieldLabel("Reorder threshold"), tall(reorder)),
 	))
 	heading := "Add medicine"
 	if editing {
@@ -548,4 +584,5 @@ func (u *UI) medicineForm(m domain.Medicine, onSaved func()) {
 		onSaved()
 		return nil
 	})
+	u.win.Canvas().Focus(name)
 }
